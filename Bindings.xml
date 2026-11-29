@@ -1,0 +1,11 @@
+<Bindings>
+    <Binding name="AZEROTHMETEOROLOGY_TOGGLE" header="AZEROTHMETEOROLOGY" category="ADDONS">
+        if AzerothMeteorology_Toggle then AzerothMeteorology_Toggle() end
+    </Binding>
+    <Binding name="AZEROTHMETEOROLOGY_GEAR" category="ADDONS">
+        if AzerothMeteorology_OpenGear then AzerothMeteorology_OpenGear() end
+    </Binding>
+    <Binding name="AZEROTHMETEOROLOGY_FARM" category="ADDONS">
+        if AzerothMeteorology_ToggleFarm then AzerothMeteorology_ToggleFarm() end
+    </Binding>
+</Bindings>

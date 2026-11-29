@@ -1,0 +1,691 @@
+local _, AM = ...
+
+AM.Ledger = {}
+local Ledger = AM.Ledger
+
+local bankOpen = false
+local pendingBuy = nil
+local recentBuys = {} -- [lowerName] = { qty = n, spent = copper, t = ts }
+
+function Ledger.GetCharKey()
+    local name = (UnitName and UnitName("player")) or "Unknown"
+    return tostring(name)
+end
+
+-- =========================================================================
+-- 1. MAILBOX INVOICE CAPTURE (Sales & AH Purchases — Account-Wide, Deduped)
+-- =========================================================================
+local function parseSubjectItem(raw)
+    if not raw then return "Unknown Item", 1 end
+    local base, qStr = raw:match("^(.-)%s*%((%d+)%)%s*$")
+    if base and qStr then
+        return base, tonumber(qStr) or 1
+    end
+    return raw, 1
+end
+
+local function makeMailKey(charKey, kind, itemName, count, amount, daysLeft)
+    -- Quantize daysLeft to 0.1 day (~2.4h) so slight tick drift during same session does not duplicate
+    local dBucket = math.floor((daysLeft or 0) * 10 + 0.5)
+    return string.format("%s|%s|%s|%d|%d|%d",
+        charKey, kind, tostring(itemName or ""), tonumber(count) or 1,
+        tonumber(amount) or 0, dBucket)
+end
+
+function Ledger.RecordMailIndex(i)
+    if not AM.region or not i or not GetInboxHeaderInfo then return false end
+    local _, _, sender, subject, money, _, daysLeft = GetInboxHeaderInfo(i)
+    local invType, itemName, playerName, bid, buyout, deposit, consignment, _, _, _, count, commerceAuction
+    if GetInboxInvoiceInfo then
+        invType, itemName, playerName, bid, buyout, deposit, consignment, _, _, _, count, commerceAuction = GetInboxInvoiceInfo(i)
+    end
+
+    local ledger = AM.region.ledger
+    if type(ledger.expired) ~= "table" then ledger.expired = {} end
+    local seen = ledger.seenMail
+    local charKey = Ledger.GetCharKey()
+
+    -- Track expired (boomerang) auctions from mail subject headers
+    if type(subject) == "string" then
+        local expRaw = subject:match("^Auction expired:%s*(.+)$")
+        if expRaw then
+            local expName, expQty = parseSubjectItem(expRaw)
+            local expKey = makeMailKey(charKey, "EXPIRED", expName, expQty, 0, daysLeft)
+            if not seen[expKey] then
+                local now = time()
+                seen[expKey] = now
+                local norm = tostring(expName or ""):lower()
+                if norm ~= "" then
+                    local cur = ledger.expired[norm]
+                    if type(cur) ~= "table" then cur = { count = 0, lastT = 0 } end
+                    cur.count = (cur.count or 0) + 1
+                    cur.lastT = now
+                    ledger.expired[norm] = cur
+                end
+                return true
+            end
+            return false
+        end
+    end
+
+    local kind, gross, cut, dep, net, qty, party, buyItemID = nil, 0, 0, 0, 0, 1, "", nil
+    if invType == "seller" or invType == "seller_temp_invoice" then
+        kind = "SALE"
+        gross = math.max(buyout or 0, bid or 0)
+        cut = consignment or 0
+        dep = deposit or 0
+        qty = (count and count > 0) and count or 1
+        if money and money > 0 then
+            local derivedGross = math.max(money, money - dep + cut)
+            if gross < derivedGross then
+                gross = derivedGross
+            end
+            net = money
+        else
+            net = math.max(0, gross - cut)
+        end
+        party = playerName or ""
+    elseif invType == "buyer" then
+        kind = "BUY"
+        local rawAmt = (buyout and buyout > 0) and buyout or (bid or 0)
+        -- Sum actual attached item stacks (commodity invoices often split across attachments or report count=1)
+        local attachedQty = 0
+        local attachedItemID = nil
+        if GetInboxItem then
+            local maxA = ATTACHMENTS_MAX_RECEIVE or 12
+            for a = 1, maxA do
+                local aName, aID, _, aCount = GetInboxItem(i, a)
+                if aName then
+                    attachedQty = attachedQty + math.max(1, tonumber(aCount) or 1)
+                    if not attachedItemID and tonumber(aID) then attachedItemID = tonumber(aID) end
+                end
+            end
+        end
+        buyItemID = attachedItemID
+        qty = math.max(tonumber(count) or 0, attachedQty, 1)
+        gross = rawAmt
+        -- 1) Prefer exact wallet deduction captured at ConfirmCommoditiesPurchase if available
+        local normName = itemName and tostring(itemName):lower() or ""
+        local rb = normName ~= "" and recentBuys[normName]
+        if rb and (time() - (rb.t or 0)) <= 600 and rb.spent and rb.spent > 0 then
+            if rb.qty == qty or attachedQty == rb.qty then
+                gross = rb.spent
+                recentBuys[normName] = nil
+            end
+        elseif qty > 1 and rawAmt > 0 then
+            -- 2) Commodity buyer invoices report unit price in bid/buyout; verify against known AH floor before multiplying
+            local ahMin = attachedItemID and AM.Core.GetBestKnownPrice(attachedItemID) or nil
+            if commerceAuction or (ahMin and ahMin > 0 and rawAmt <= ahMin * 1.6) then
+                gross = rawAmt * qty
+            end
+        end
+        net = -gross
+        party = playerName or ""
+    elseif type(subject) == "string" and money and money > 0 then
+        -- Header fallback: GetInboxInvoiceInfo often returns nil on unread mail or Open All
+        local soldRaw = subject:match("^Auction successful:%s*(.+)$")
+        if soldRaw then
+            kind = "SALE"
+            itemName, qty = parseSubjectItem(soldRaw)
+            gross = money
+            cut = 0
+            dep = 0
+            net = money
+            party = sender or "Auction House"
+        end
+    end
+
+    if not kind or gross <= 0 then return false end
+    if (not itemName or itemName == "") and type(subject) == "string" then
+        local raw = subject:match("^Auction %a+:%s*(.+)$") or subject
+        itemName, qty = parseSubjectItem(raw)
+    end
+
+    local key = makeMailKey(charKey, kind, itemName, qty, (kind == "SALE") and net or gross, daysLeft)
+    if seen[key] then return false end
+
+    local now = time()
+    seen[key] = now
+    local costBasis, realizedProfit, realizedPct, flipQty = nil, nil, nil, nil
+    if kind == "SALE" and itemName then
+        ledger.expired[tostring(itemName):lower()] = nil
+        costBasis, realizedProfit, realizedPct, flipQty = Ledger.ConsumePurchaseBasis(nil, itemName, qty, net)
+    elseif kind == "BUY" and gross > 0 then
+        Ledger.RecordPurchaseBasis(buyItemID, itemName, qty, gross, now)
+    end
+    table.insert(ledger.txs, {
+        t = now,
+        char = charKey,
+        kind = kind,
+        item = itemName or "Unknown Item",
+        itemID = buyItemID,
+        qty = qty,
+        gross = gross,
+        cut = cut,
+        deposit = dep,
+        net = net,
+        party = party,
+        costBasis = costBasis,
+        realizedProfit = realizedProfit,
+        realizedPct = realizedPct,
+        flipQty = flipQty,
+    })
+    return true
+end
+
+function Ledger.GetExpiredCount(itemName)
+    if not AM.region or not AM.region.ledger or not AM.region.ledger.expired or not itemName then return 0 end
+    local rec = AM.region.ledger.expired[tostring(itemName):lower()]
+    return (rec and rec.count) or 0
+end
+
+function Ledger.RecordPurchaseBasis(itemID, itemName, qty, totalPaid, ts, openOnly)
+    if not AM.region or not totalPaid or totalPaid <= 0 then return end
+    if type(AM.region.purchaseBasis) ~= "table" then AM.region.purchaseBasis = {} end
+    qty = math.max(1, tonumber(qty) or 1)
+    local unit = math.floor((totalPaid / qty) + 0.5)
+    local numID = tonumber(itemID)
+    if numID and numID <= 0 then numID = nil end
+    local nameKey = (type(itemName) == "string" and itemName ~= "") and itemName:lower() or nil
+
+    local function upsert(key)
+        if not key then return end
+        local rec = AM.region.purchaseBasis[key]
+        if type(rec) ~= "table" then
+            rec = {
+                lastUnit = unit,
+                totalPaid = totalPaid,
+                totalQty = qty,
+                avgUnit = unit,
+                openQty = qty,
+                openCost = totalPaid,
+                lastT = ts or time(),
+            }
+            AM.region.purchaseBasis[key] = rec
+        else
+            if not openOnly then
+                rec.lastUnit = unit
+                rec.totalPaid = (rec.totalPaid or 0) + totalPaid
+                rec.totalQty = (rec.totalQty or 0) + qty
+                rec.avgUnit = math.floor((rec.totalPaid / math.max(1, rec.totalQty)) + 0.5)
+                rec.lastT = ts or time()
+            end
+            rec.openQty = (rec.openQty or 0) + qty
+            rec.openCost = (rec.openCost or 0) + totalPaid
+        end
+        if numID then rec.id = numID end
+        if nameKey then rec.nameKey = nameKey end
+    end
+    if numID then upsert(numID) end
+    if nameKey then upsert(nameKey) end
+end
+
+-- Match a sale against remaining bought flip inventory (moving-average lot pool)
+-- Returns costBasis, realizedProfit, realizedPct, flipQty (or nil if no bought units remain)
+function Ledger.ConsumePurchaseBasis(itemID, itemName, saleQty, saleNet)
+    local basis = Ledger.GetPurchaseBasis(itemID, itemName)
+    if not basis then return nil, nil, nil, nil end
+    local openQty = tonumber(basis.openQty) or 0
+    local openCost = tonumber(basis.openCost) or 0
+    if openQty <= 0 or openCost <= 0 then return nil, nil, nil, nil end
+
+    local qty = math.max(1, tonumber(saleQty) or 1)
+    local matchedQty = math.min(qty, openQty)
+    local unitCost = openCost / openQty
+    local costBasis = math.floor((unitCost * matchedQty) + 0.5)
+    if costBasis <= 0 then return nil, nil, nil, nil end
+
+    local net = tonumber(saleNet) or 0
+    local matchedNet = (matchedQty == qty) and net or math.floor((net * (matchedQty / qty)) + 0.5)
+    local realizedProfit = matchedNet - costBasis
+    local realizedPct = (realizedProfit / costBasis) * 100
+
+    local newOpenQty = math.max(0, openQty - matchedQty)
+    local newOpenCost = (newOpenQty == 0) and 0 or math.max(0, math.floor(openCost - (unitCost * matchedQty) + 0.5))
+
+    -- Keep both itemID and nameKey aliases synchronized across reloads
+    local pb = AM.region and AM.region.purchaseBasis
+    if type(pb) == "table" then
+        local keys = {}
+        local idKey = tonumber(itemID) or basis.id
+        local nKey = (type(itemName) == "string" and itemName ~= "" and itemName:lower()) or basis.nameKey
+        if idKey then keys[idKey] = true end
+        if nKey then keys[nKey] = true end
+        for k in pairs(keys) do
+            if type(pb[k]) == "table" then
+                pb[k].openQty = newOpenQty
+                pb[k].openCost = newOpenCost
+            end
+        end
+    end
+    basis.openQty = newOpenQty
+    basis.openCost = newOpenCost
+
+    return costBasis, realizedProfit, realizedPct, matchedQty
+end
+
+function Ledger.GetPurchaseBasis(itemID, itemName)
+    if not AM.region or type(AM.region.purchaseBasis) ~= "table" then return nil end
+    if tonumber(itemID) and AM.region.purchaseBasis[tonumber(itemID)] then
+        return AM.region.purchaseBasis[tonumber(itemID)]
+    end
+    if type(itemName) == "string" and itemName ~= "" then
+        return AM.region.purchaseBasis[itemName:lower()]
+    end
+    return nil
+end
+
+function Ledger.ScanMailbox()
+    if not AM.region or not GetInboxNumItems then return end
+    local numItems = GetInboxNumItems() or 0
+    if numItems == 0 then return end
+
+    local added = 0
+    for i = 1, numItems do
+        if Ledger.RecordMailIndex(i) then
+            added = added + 1
+        end
+    end
+
+    if added > 0 then
+        local ledger = AM.region.ledger
+        local seen = ledger.seenMail
+        local cutoff = time() - (45 * 86400)
+        for k, ts in pairs(seen) do
+            if type(ts) == "number" and ts < cutoff then
+                seen[k] = nil
+            end
+        end
+        while #ledger.txs > 2000 do
+            table.remove(ledger.txs, 1)
+        end
+        AM.Notify("LEDGER_UPDATED", added)
+    end
+end
+
+-- Capture sales/purchases right at the moment of looting (including Open All)
+if hooksecurefunc then
+    local function onLootMail(index)
+        if Ledger.RecordMailIndex(index) then
+            AM.Notify("LEDGER_UPDATED", 1)
+        end
+    end
+    if TakeInboxMoney then hooksecurefunc("TakeInboxMoney", onLootMail) end
+    if TakeInboxItem then hooksecurefunc("TakeInboxItem", onLootMail) end
+    if AutoLootMailItem then hooksecurefunc("AutoLootMailItem", onLootMail) end
+    if C_AuctionHouse and C_AuctionHouse.ConfirmCommoditiesPurchase then
+        hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
+            local name = itemID and AM.Core.GetItemInfo(itemID)
+            pendingBuy = {
+                itemID = itemID,
+                name = name,
+                qty = tonumber(quantity) or 1,
+                moneyBefore = (GetMoney and GetMoney()) or 0,
+                t = time(),
+            }
+        end)
+    end
+end
+
+-- =========================================================================
+-- 2. CROSS-CHARACTER ASSETS SNAPSHOT (Bags + Bank per Character)
+-- =========================================================================
+local function scanBagRange(bagList)
+    local counts = {}
+    for _, bag in ipairs(bagList) do
+        local slots = (C_Container and C_Container.GetContainerNumSlots(bag)) or 0
+        for slot = 1, slots do
+            local itemID = C_Container.GetContainerItemID(bag, slot)
+            if itemID then
+                local info = C_Container.GetContainerItemInfo(bag, slot)
+                local qty = (info and info.stackCount) or 1
+                local isBound = info and info.isBound
+                if not isBound and ItemLocation and C_Item and C_Item.IsBound then
+                    local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
+                    if loc and loc:IsValid() then
+                        local ok, b = pcall(C_Item.IsBound, loc)
+                        if ok and b then isBound = true end
+                    end
+                end
+                if not isBound then
+                    counts[itemID] = (counts[itemID] or 0) + qty
+                end
+            end
+        end
+    end
+    return counts
+end
+
+function Ledger.SnapshotBags()
+    if not AM.region then return end
+    local charKey = Ledger.GetCharKey()
+    local entry = AM.region.assets[charKey]
+    if not entry then
+        entry = { bags = {}, bank = {}, updatedAt = 0 }
+        AM.region.assets[charKey] = entry
+    end
+    local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or 4)
+    local bags = {}
+    for b = 0, maxBag do table.insert(bags, b) end
+    entry.bags = scanBagRange(bags)
+    entry.updatedAt = time()
+    AM.Notify("ASSETS_UPDATED", charKey)
+end
+
+function Ledger.SnapshotBank()
+    if not AM.region or not bankOpen then return end
+    local charKey = Ledger.GetCharKey()
+    local entry = AM.region.assets[charKey]
+    if not entry then
+        entry = { bags = {}, bank = {}, updatedAt = 0 }
+        AM.region.assets[charKey] = entry
+    end
+    local bankBags = {}
+    if Enum and Enum.BagIndex and Enum.BagIndex.Bank then
+        table.insert(bankBags, Enum.BagIndex.Bank)
+    else
+        table.insert(bankBags, -1)
+    end
+    local firstBank = (NUM_BAG_SLOTS or 4) + 1
+    local numBank = NUM_BANKBAGSLOTS or 6
+    for b = firstBank, firstBank + numBank - 1 do
+        table.insert(bankBags, b)
+    end
+    entry.bank = scanBagRange(bankBags)
+    entry.updatedAt = time()
+    AM.Notify("ASSETS_UPDATED", charKey)
+end
+
+-- Aggregate cross-character liquid holdings sorted by estimated market value
+function Ledger.GetAggregatedAssets()
+    if not AM.region then return {}, 0 end
+    local byItem = {}
+    for charName, data in pairs(AM.region.assets) do
+        local ignored = (AM.settings and AM.settings.ignoredSell) or {}
+        local isUtil = AM.Logistics and AM.Logistics.IsProtectedUtilityItem
+        local function addMap(tbl)
+            if type(tbl) ~= "table" then return end
+            for itemID, qty in pairs(tbl) do
+                if qty and qty > 0 and (not ignored[itemID]) and (not (isUtil and isUtil(itemID))) then
+                    local rec = byItem[itemID]
+                    if not rec then
+                        rec = { id = itemID, totalQty = 0, chars = {} }
+                        byItem[itemID] = rec
+                    end
+                    rec.totalQty = rec.totalQty + qty
+                    rec.chars[charName] = (rec.chars[charName] or 0) + qty
+                end
+            end
+        end
+        addMap(data.bags)
+        addMap(data.bank)
+    end
+
+    local list = {}
+    local grandTotal = 0
+    for itemID, rec in pairs(byItem) do
+        local name, _, quality, _, _, _, _, _, _, icon, sellPrice = AM.Core.GetItemInfo(itemID)
+        quality = quality or 1
+        if quality >= 1 then
+            sellPrice = sellPrice or 0
+            local unitPrice = AM.Core.GetBestKnownPrice(itemID)
+            -- Honest liquidation value: net AH (after 5% cut) if above vendor floor, else vendor value
+            local liqUnit = sellPrice
+            if unitPrice and unitPrice > 0 then
+                local netAH = math.floor(unitPrice * 0.95)
+                local estDep = math.floor(sellPrice * 0.15)
+                if (netAH - estDep) > sellPrice then
+                    liqUnit = netAH
+                end
+            end
+            local totalVal = liqUnit * rec.totalQty
+            grandTotal = grandTotal + totalVal
+
+            local parts = {}
+            for cn, q in pairs(rec.chars) do
+                table.insert(parts, cn .. ":" .. q)
+            end
+            table.sort(parts)
+
+            table.insert(list, {
+                id = itemID,
+                name = name or ("Item #" .. itemID),
+                icon = icon or AM.Core.GetItemIcon(itemID),
+                quality = quality,
+                totalQty = rec.totalQty,
+                unitPrice = liqUnit,
+                totalValue = totalVal,
+                vendorValue = sellPrice * rec.totalQty,
+                breakdown = table.concat(parts, " · "),
+            })
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if a.totalValue ~= b.totalValue then return a.totalValue > b.totalValue end
+        return a.totalQty > b.totalQty
+    end)
+    return list, grandTotal
+end
+
+-- =========================================================================
+-- 3. ACTIVE ORDERS MONITOR (Owned Auctions across Characters)
+-- =========================================================================
+function Ledger.QueryOwnedOrders()
+    if not AM.Scanner or not AM.Scanner.GetStatus().ahOpen then return end
+    if C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then
+        pcall(C_AuctionHouse.QueryOwnedAuctions, {})
+    end
+end
+
+local function captureOwnedAuctions()
+    if not AM.region or not C_AuctionHouse or not C_AuctionHouse.GetNumOwnedAuctions then return end
+    local charKey = Ledger.GetCharKey()
+    local n = C_AuctionHouse.GetNumOwnedAuctions() or 0
+    local list = {}
+    local now = time()
+    for i = 1, n do
+        local info = C_AuctionHouse.GetOwnedAuctionInfo(i)
+        if info and info.status == 0 and info.itemKey and info.itemKey.itemID then -- 0 = Active
+            local itemID = info.itemKey.itemID
+            local qty = info.quantity or 1
+            local totalBuy = info.buyoutAmount or info.bidAmount or 0
+            local unit = (qty > 0) and math.floor(totalBuy / qty + 0.5) or totalBuy
+            local name, _, _, _, _, _, _, _, _, icon = AM.Core.GetItemInfo(itemID)
+            table.insert(list, {
+                auctionID = info.auctionID,
+                itemID = itemID,
+                name = name or ("Item #" .. itemID),
+                icon = icon or AM.Core.GetItemIcon(itemID),
+                qty = qty,
+                unitPrice = unit,
+                totalPrice = totalBuy,
+                timeLeft = info.timeLeftSeconds or 0,
+                char = charKey,
+                t = now,
+            })
+        end
+    end
+    AM.region.ownedOrders[charKey] = list
+    AM.Notify("ORDERS_UPDATED", charKey)
+end
+
+function Ledger.SnapshotWallet()
+    if not AM.region or not GetMoney then return end
+    if type(AM.region.wallets) ~= "table" then AM.region.wallets = {} end
+    AM.region.wallets[Ledger.GetCharKey()] = GetMoney() or 0
+end
+
+function Ledger.GetNetWorthBreakdown(precomputedAssetsTotal)
+    Ledger.SnapshotWallet()
+    local walletTotal = 0
+    local charCount = 0
+    if AM.region and type(AM.region.wallets) == "table" then
+        for _, c in pairs(AM.region.wallets) do
+            walletTotal = walletTotal + (tonumber(c) or 0)
+            charCount = charCount + 1
+        end
+    end
+    local assetsTotal = precomputedAssetsTotal
+    if assetsTotal == nil then
+        local _, computed = Ledger.GetAggregatedAssets()
+        assetsTotal = computed or 0
+    end
+    local orders = Ledger.GetAllOwnedOrders()
+    local ordersTotal = 0
+    for _, o in ipairs(orders) do
+        local askTotal = o.totalPrice or 0
+        local mktMin = o.itemID and AM.Core.GetBestKnownPrice(o.itemID) or nil
+        local qty = math.max(1, o.qty or 1)
+        local capped = (mktMin and mktMin > 0) and math.min(askTotal, mktMin * qty) or askTotal
+        ordersTotal = ordersTotal + math.floor(capped * 0.95)
+    end
+    local total = walletTotal + assetsTotal + ordersTotal
+
+    -- Record daily net-worth snapshot (coalesced per calendar day)
+    if AM.region then
+        if type(AM.region.wealthHistory) ~= "table" then AM.region.wealthHistory = {} end
+        local hist = AM.region.wealthHistory
+        local dayKey = math.floor(time() / 86400) * 86400
+        local last = hist[#hist]
+        if last and last.t == dayKey then
+            last.total = total
+            last.wallet = walletTotal
+            last.assets = assetsTotal
+            last.orders = ordersTotal
+        else
+            table.insert(hist, {
+                t = dayKey,
+                total = total,
+                wallet = walletTotal,
+                assets = assetsTotal,
+                orders = ordersTotal,
+            })
+            while #hist > 365 do table.remove(hist, 1) end
+        end
+    end
+
+    return {
+        total = total,
+        walletTotal = walletTotal,
+        assetsTotal = assetsTotal,
+        ordersTotal = ordersTotal,
+        charCount = charCount,
+        history = (AM.region and AM.region.wealthHistory) or {},
+    }
+end
+
+function Ledger.GetAllOwnedOrders()
+    if not AM.region then return {} end
+    local out = {}
+    for charName, list in pairs(AM.region.ownedOrders) do
+        if type(list) == "table" then
+            for _, o in ipairs(list) do
+                table.insert(out, o)
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.char ~= b.char then return a.char < b.char end
+        return (a.name or "") < (b.name or "")
+    end)
+    return out
+end
+
+function Ledger.CancelOrder(auctionID)
+    if not auctionID or not C_AuctionHouse or not C_AuctionHouse.CancelAuction then return false end
+    if not AM.Scanner.GetStatus().ahOpen then return false end
+    local ok = pcall(C_AuctionHouse.CancelAuction, auctionID)
+    if ok then
+        C_Timer.After(0.4, function()
+            Ledger.QueryOwnedOrders()
+        end)
+    end
+    return ok
+end
+
+-- Event hooks
+local evFrame = CreateFrame("Frame")
+evFrame:RegisterEvent("MAIL_SHOW")
+evFrame:RegisterEvent("MAIL_INBOX_UPDATE")
+evFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+evFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+evFrame:RegisterEvent("BANKFRAME_OPENED")
+evFrame:RegisterEvent("BANKFRAME_CLOSED")
+evFrame:RegisterEvent("OWNED_AUCTIONS_UPDATED")
+evFrame:RegisterEvent("AUCTION_HOUSE_SHOW")
+evFrame:RegisterEvent("PLAYER_MONEY")
+evFrame:RegisterEvent("COMMODITY_PURCHASE_SUCCEEDED")
+
+evFrame:SetScript("OnEvent", function(_, event)
+    if event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
+        Ledger.ScanMailbox()
+    elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
+        Ledger.SnapshotWallet()
+        C_Timer.After(0.5, Ledger.SnapshotBags)
+    elseif event == "BANKFRAME_OPENED" then
+        bankOpen = true
+        C_Timer.After(0.3, Ledger.SnapshotBank)
+    elseif event == "BANKFRAME_CLOSED" then
+        bankOpen = false
+    elseif event == "AUCTION_HOUSE_SHOW" then
+        C_Timer.After(1.2, Ledger.QueryOwnedOrders)
+    elseif event == "OWNED_AUCTIONS_UPDATED" then
+        captureOwnedAuctions()
+    elseif event == "PLAYER_MONEY" and not pendingBuy then
+        Ledger.SnapshotWallet()
+    elseif (event == "PLAYER_MONEY" or event == "COMMODITY_PURCHASE_SUCCEEDED") and pendingBuy then
+        Ledger.SnapshotWallet()
+        local now = time()
+        if (now - (pendingBuy.t or 0)) <= 4 then
+            local curMoney = (GetMoney and GetMoney()) or 0
+            local spent = (pendingBuy.moneyBefore or 0) - curMoney
+            if spent > 0 then
+                local nm = pendingBuy.name or (pendingBuy.itemID and AM.Core.GetItemInfo(pendingBuy.itemID))
+                if nm and nm ~= "" then
+                    recentBuys[tostring(nm):lower()] = { qty = pendingBuy.qty, spent = spent, t = now }
+                end
+                pendingBuy = nil
+            end
+        else
+            pendingBuy = nil
+        end
+    end
+end)
+
+-- Auto-heal prior SALE rows & rebuild honest moving-average flip lots chronologically (one-time v1.4.1 migration)
+AM.Subscribe(function(event)
+    if event == "DB_READY" and AM.region and AM.region.ledger and type(AM.region.ledger.txs) == "table" then
+        if type(AM.region.purchaseBasis) ~= "table" then AM.region.purchaseBasis = {} end
+        local hasBasis = next(AM.region.purchaseBasis) ~= nil
+        for _, tx in ipairs(AM.region.ledger.txs) do
+            if tx and tx.kind == "SALE" and (tx.net or 0) > 0 and (tx.gross or 0) < tx.net then
+                tx.gross = tx.net + (tx.cut or 0)
+            elseif (not hasBasis) and tx and tx.kind == "BUY" and (tx.gross or 0) > 0 then
+                Ledger.RecordPurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.t, false)
+            end
+        end
+        if not AM.region.flipBasisV141 then
+            AM.region.flipBasisV141 = true
+            -- Reset open lot pools while preserving permanent You Paid (lastUnit/avgUnit) history
+            for _, rec in pairs(AM.region.purchaseBasis) do
+                if type(rec) == "table" then
+                    rec.openQty = 0
+                    rec.openCost = 0
+                end
+            end
+            for _, tx in ipairs(AM.region.ledger.txs) do
+                if tx and tx.kind == "BUY" and (tx.gross or 0) > 0 then
+                    Ledger.RecordPurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.t, true)
+                elseif tx and tx.kind == "SALE" and tx.item then
+                    local cb, rp, rpct, fq = Ledger.ConsumePurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.net or tx.gross or 0)
+                    tx.costBasis = cb
+                    tx.realizedProfit = rp
+                    tx.realizedPct = rpct
+                    tx.flipQty = fq
+                end
+            end
+        end
+        Ledger.SnapshotWallet()
+    end
+end)

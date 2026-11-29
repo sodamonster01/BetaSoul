@@ -1,0 +1,857 @@
+local ADDON_NAME, AM = ...
+
+AM.VERSION = "1.5.3"
+AM.INDEX_KEY = "MACRO_INDEX"
+AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
+AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
+
+AM.Core = {}
+local Core = AM.Core
+
+AM.listeners = {}
+
+function AM.Subscribe(fn)
+    table.insert(AM.listeners, fn)
+end
+
+function AM.Notify(event, ...)
+    for _, fn in ipairs(AM.listeners) do
+        local ok, err = pcall(fn, event, ...)
+        if not ok and geterrorhandler then
+            geterrorhandler()(err)
+        end
+    end
+end
+
+-- Safe wrappers for Retail 10.0+ / 12.x C_Item & C_Container APIs
+function Core.GetItemInfo(itemID)
+    if C_Item and C_Item.GetItemInfo then
+        return C_Item.GetItemInfo(itemID)
+    elseif GetItemInfo then
+        return GetItemInfo(itemID)
+    end
+    return nil
+end
+
+function Core.GetItemIcon(itemID)
+    if C_Item and C_Item.GetItemIconByID then
+        return C_Item.GetItemIconByID(itemID)
+    elseif GetItemIcon then
+        return GetItemIcon(itemID)
+    end
+    return 134400 -- question mark
+end
+
+function Core.GetMarketKey()
+    local region = (GetCurrentRegionName and GetCurrentRegionName()) or "LOCAL"
+    local realm = (GetRealmName and GetRealmName()) or "Realm"
+    local faction = (UnitFactionGroup and UnitFactionGroup("player")) or "Neutral"
+    return string.format("%s-%s-%s", tostring(region), tostring(realm), tostring(faction))
+end
+
+function Core.InitDB()
+    if type(AzerothMeteorologyDB) ~= "table" then
+        AzerothMeteorologyDB = {}
+    end
+    local db = AzerothMeteorologyDB
+    db.schemaVersion = 1
+    if type(db.settings) ~= "table" then
+        db.settings = {}
+    end
+    local s = db.settings
+    if s.autoScanOnAH == nil then s.autoScanOnAH = true end
+    if s.horizonDays == nil then s.horizonDays = 14 end
+    if s.minSamples == nil then s.minSamples = 5 end
+    if s.sellDuration == nil then s.sellDuration = 2 end -- 1=12h, 2=24h, 3=48h
+    if s.skipBait == nil then s.skipBait = true end
+    if s.showTooltips == nil then s.showTooltips = true end
+    if s.minFloorPct == nil then s.minFloorPct = 60 end
+    if type(s.ignoredSell) ~= "table" then s.ignoredSell = {} end
+    if type(s.bankAlt) ~= "string" then s.bankAlt = "" end
+    if s.showMinimap == nil then s.showMinimap = true end
+    if type(s.minimapAngle) ~= "number" then s.minimapAngle = 115 end
+    if type(s.window) ~= "table" then
+        s.window = { point = "CENTER", x = 0, y = 0, w = 860, h = 540 }
+    end
+
+    if type(db.regions) ~= "table" then
+        db.regions = {}
+    end
+    if type(db.itemCache) ~= "table" then
+        db.itemCache = {}
+    end
+    local rk = Core.GetMarketKey()
+    if type(db.regions[rk]) ~= "table" then
+        db.regions[rk] = {
+            watchlist = {},
+            history = {},
+            realmLatest = {},
+            macroPulses = {},
+        }
+    end
+    local r = db.regions[rk]
+    if type(r.watchlist) ~= "table" then r.watchlist = {} end
+    if type(r.history) ~= "table" then r.history = {} end
+    if type(r.realmLatest) ~= "table" then r.realmLatest = {} end
+    if type(r.realmStats) ~= "table" then r.realmStats = {} end
+    if type(r.macroPulses) ~= "table" then r.macroPulses = {} end
+    if type(r.lastFullScan) ~= "number" then r.lastFullScan = 0 end
+    if type(r.ledger) ~= "table" then r.ledger = { txs = {}, seenMail = {} } end
+    if type(r.ledger.txs) ~= "table" then r.ledger.txs = {} end
+    if type(r.ledger.seenMail) ~= "table" then r.ledger.seenMail = {} end
+    if type(r.ledger.expired) ~= "table" then r.ledger.expired = {} end
+    if type(r.assets) ~= "table" then r.assets = {} end
+    if type(r.ownedOrders) ~= "table" then r.ownedOrders = {} end
+    if type(r.mobLoot) ~= "table" then r.mobLoot = {} end
+    if type(r.nodeLoot) ~= "table" then r.nodeLoot = {} end
+    if type(r.farmSessions) ~= "table" then r.farmSessions = {} end
+    if type(r.purchaseBasis) ~= "table" then r.purchaseBasis = {} end
+    if type(r.wallets) ~= "table" then r.wallets = {} end
+    if type(r.wealthHistory) ~= "table" then r.wealthHistory = {} end
+    if type(r.characters) ~= "table" then r.characters = {} end
+
+    AM.db = db
+    AM.region = r
+    AM.settings = s
+end
+
+-- Money formatting (copper -> EVE-crisp gold readout)
+function Core.FormatGold(copper, compact)
+    if type(copper) ~= "number" or copper ~= copper then
+        return "--"
+    end
+    local neg = copper < 0
+    copper = math.abs(math.floor(copper + 0.5))
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local prefix = neg and "-" or ""
+
+    if compact then
+        if g >= 1000000 then
+            return string.format("%s%.2fMg", prefix, g / 1000000)
+        elseif g >= 1000 then
+            return string.format("%s%.1fkg", prefix, g / 1000)
+        elseif g >= 10 then
+            return string.format("%s%dg", prefix, g)
+        elseif g >= 1 then
+            return string.format("%s%.2fg", prefix, copper / 10000)
+        elseif s >= 1 then
+            return string.format("%s%.1fs", prefix, copper / 100)
+        else
+            return string.format("%s%dc", prefix, copper)
+        end
+    end
+
+    if g >= 1000 then
+        local gs = tostring(g)
+        local formatted = gs:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+        return string.format("%s%sg", prefix, formatted)
+    elseif g > 0 then
+        if s > 0 then
+            return string.format("%s%dg %02ds", prefix, g, s)
+        end
+        return string.format("%s%dg", prefix, g)
+    elseif s > 0 then
+        local c = copper % 100
+        if c > 0 then
+            return string.format("%s%ds %02dc", prefix, s, c)
+        end
+        return string.format("%s%ds", prefix, s)
+    else
+        return string.format("%s%dc", prefix, copper)
+    end
+end
+
+-- Metallic color-coded gold/silver/copper readout for instant tooltip scanning
+function Core.FormatGoldColored(copper, compact)
+    if type(copper) ~= "number" or copper ~= copper then return "--" end
+    local neg = copper < 0
+    copper = math.abs(math.floor(copper + 0.5))
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local c = copper % 100
+    local prefix = neg and "-" or ""
+    local G, S, C = "|cffffd700", "|cffc7c7cf", "|cffeda55f"
+
+    if compact then
+        if g >= 1000 then
+            return string.format("%s%s%.1fkg|r", prefix, G, g / 1000)
+        elseif g > 0 then
+            if s > 0 then return string.format("%s%s%dg|r %s%02ds|r", prefix, G, g, S, s) end
+            return string.format("%s%s%dg|r", prefix, G, g)
+        elseif s > 0 then
+            if c > 0 then return string.format("%s%s%ds|r %s%02dc|r", prefix, S, s, C, c) end
+            return string.format("%s%s%ds|r", prefix, S, s)
+        else
+            return string.format("%s%s%dc|r", prefix, C, c)
+        end
+    end
+
+    if g >= 1000 then
+        local gs = tostring(g):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+        return string.format("%s%s%sg|r", prefix, G, gs)
+    elseif g > 0 then
+        if s > 0 then return string.format("%s%s%dg|r %s%02ds|r", prefix, G, g, S, s) end
+        return string.format("%s%s%dg|r", prefix, G, g)
+    elseif s > 0 then
+        if c > 0 then return string.format("%s%s%ds|r %s%02dc|r", prefix, S, s, C, c) end
+        return string.format("%s%s%ds|r", prefix, S, s)
+    else
+        return string.format("%s%s%dc|r", prefix, C, c)
+    end
+end
+
+function Core.FormatQty(q)
+    if type(q) ~= "number" then return "--" end
+    if q >= 1000000 then
+        return string.format("%.2fM", q / 1000000)
+    elseif q >= 1000 then
+        return string.format("%.1fk", q / 1000)
+    end
+    return tostring(math.floor(q + 0.5))
+end
+
+function Core.FormatTimeShort(ts)
+    if not ts then return "--" end
+    return date("%m/%d %H:%M", ts)
+end
+
+function Core.FormatDateAxis(ts)
+    if not ts then return "" end
+    return date("%m/%d", ts)
+end
+
+-- Watchlist management
+function Core.ParseItemID(input)
+    if type(input) == "number" then
+        return math.floor(input)
+    end
+    if type(input) ~= "string" then return nil end
+    local trimmed = input:match("^%s*(.-)%s*$")
+    local direct = tonumber(trimmed)
+    if direct and direct > 0 then
+        return math.floor(direct)
+    end
+    -- Item link: |Hitem:210796:...|h[Name]|h
+    local fromLink = trimmed:match("item:(%d+)")
+    if fromLink then
+        return tonumber(fromLink)
+    end
+    return nil
+end
+
+-- Backfill watchlist chart history from past FULL AH scans stored in realmStats (+ macroPulses timestamps)
+function Core.SeedHistoryFromRealmStats(itemID)
+    if not AM.region or not itemID then return 0 end
+    local hist = AM.region.history[itemID]
+    if type(hist) ~= "table" then
+        hist = {}
+        AM.region.history[itemID] = hist
+    end
+
+    local st = AM.region.realmStats and AM.region.realmStats[itemID]
+    local cached = AM.region.realmLatest and AM.region.realmLatest[itemID]
+    local added = 0
+
+    if st and type(st.p) == "table" and #st.p > 0 then
+        local prices = st.p
+        local nP = #prices
+        local tsArr = (type(st.ts) == "table") and st.ts or nil
+        local qArr = (type(st.q) == "table") and st.q or nil
+        local pulses = (type(AM.region.macroPulses) == "table") and AM.region.macroPulses or {}
+        local nPulses = #pulses
+        local fallbackEnd = (st.lastSampleT and st.lastSampleT > 0 and st.lastSampleT)
+            or (cached and cached.t) or time()
+        local defaultQty = (cached and cached.qty) or 1
+        local defaultListings = (cached and cached.listings) or 1
+
+        for i = 1, nP do
+            local p = prices[i]
+            if type(p) == "number" and p > 0 then
+                local t = nil
+                if tsArr and type(tsArr[i]) == "number" and tsArr[i] > 0 then
+                    t = tsArr[i]
+                elseif nPulses >= nP then
+                    local pulse = pulses[nPulses - nP + i]
+                    t = pulse and pulse.t or nil
+                end
+                if not t or t <= 0 then
+                    t = fallbackEnd - ((nP - i) * 900)
+                end
+
+                -- Skip if history already has a point within 10 minutes of this timestamp
+                local dup = false
+                for j = 1, #hist do
+                    if hist[j] and hist[j].t and math.abs(hist[j].t - t) < 600 then
+                        dup = true
+                        break
+                    end
+                end
+                if not dup then
+                    local q = (qArr and type(qArr[i]) == "number" and qArr[i] > 0) and qArr[i] or defaultQty
+                    table.insert(hist, {
+                        t = t,
+                        min = p,
+                        p25 = p,
+                        med = p,
+                        p75 = p,
+                        qty = q,
+                        top5Qty = q,
+                        listings = defaultListings,
+                    })
+                    added = added + 1
+                end
+            end
+        end
+    elseif cached and cached.min and cached.min > 0 and #hist == 0 then
+        table.insert(hist, {
+            t = cached.t or time(),
+            min = cached.min,
+            p25 = cached.min,
+            med = cached.min,
+            p75 = cached.min,
+            qty = cached.qty or 1,
+            top5Qty = cached.qty or 1,
+            listings = cached.listings or 1,
+        })
+        added = 1
+    end
+
+    if added > 0 then
+        table.sort(hist, function(a, b) return (a.t or 0) < (b.t or 0) end)
+        while #hist > AM.MAX_HISTORY do
+            table.remove(hist, 1)
+        end
+    end
+    return added
+end
+
+function Core.AddWatchItem(itemID)
+    itemID = Core.ParseItemID(itemID)
+    if not itemID or itemID <= 0 then
+        return false, "Invalid item ID or link."
+    end
+    local wl = AM.region.watchlist
+    if wl[itemID] then
+        Core.RefreshItemMeta(itemID)
+        Core.SeedHistoryFromRealmStats(itemID)
+        return true, "Already tracking " .. (wl[itemID].name or ("Item " .. itemID))
+    end
+
+    local name, _, quality, _, _, _, subType, _, _, icon, _, classID = Core.GetItemInfo(itemID)
+    wl[itemID] = {
+        id = itemID,
+        name = name or ("Item #" .. itemID),
+        icon = icon or Core.GetItemIcon(itemID),
+        quality = quality or 1,
+        group = subType or "Commodity",
+        classID = classID,
+        addedAt = time(),
+    }
+    if not AM.region.history[itemID] then
+        AM.region.history[itemID] = {}
+    end
+    -- Seed full historical trajectory from past FULL AH scans (realmStats + macroPulses)
+    Core.SeedHistoryFromRealmStats(itemID)
+    AM.Notify("WATCHLIST_CHANGED", itemID)
+    return true, "Now tracking " .. wl[itemID].name
+end
+
+function Core.RemoveWatchItem(itemID)
+    itemID = tonumber(itemID)
+    if not itemID or not AM.region.watchlist[itemID] then return false end
+    AM.region.watchlist[itemID] = nil
+    AM.Notify("WATCHLIST_CHANGED", itemID)
+    return true
+end
+
+function Core.RefreshItemMeta(itemID)
+    local entry = AM.region and AM.region.watchlist[itemID]
+    if not entry then return end
+    local name, _, quality, _, _, _, subType, _, _, icon, _, classID = Core.GetItemInfo(itemID)
+    if name then
+        entry.name = name
+        entry.quality = quality or entry.quality
+        entry.icon = icon or entry.icon
+        entry.group = subType or entry.group
+        entry.classID = classID or entry.classID
+    end
+end
+
+function Core.GetSortedWatchlist()
+    local list = {}
+    if not AM.region then return list end
+    for itemID, entry in pairs(AM.region.watchlist) do
+        Core.RefreshItemMeta(itemID)
+        table.insert(list, entry)
+    end
+    table.sort(list, function(a, b)
+        local an = (a.name or ""):lower()
+        local bn = (b.name or ""):lower()
+        if an ~= bn then return an < bn end
+        return (a.id or 0) < (b.id or 0)
+    end)
+    return list
+end
+
+-- Scan player's bags for stackable trade goods / consumables (gathering items!)
+function Core.GetBagCommodities()
+    local found = {}
+    local list = {}
+    local numBags = NUM_TOTAL_EQUIPPED_BAG_SLOTS or 4
+    -- Include reagent bag (slot 5 in Retail)
+    local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or numBags)
+
+    for bag = 0, maxBag do
+        local slots = C_Container and C_Container.GetContainerNumSlots(bag) or 0
+        for slot = 1, slots do
+            local itemID = C_Container.GetContainerItemID(bag, slot)
+            if itemID and not found[itemID] then
+                local name, _, quality, _, _, _, subType, stackCount, _, icon, _, classID = Core.GetItemInfo(itemID)
+                -- Filter to stackable trade goods, consumables, or gems/reagents
+                local isTrade = (classID == (Enum.ItemClass and Enum.ItemClass.Tradegoods or 7))
+                local isConsumable = (classID == (Enum.ItemClass and Enum.ItemClass.Consumable or 0))
+                local isGem = (classID == (Enum.ItemClass and Enum.ItemClass.Gem or 3))
+                if (isTrade or isConsumable or isGem) and (stackCount or 1) > 1 then
+                    found[itemID] = true
+                    table.insert(list, {
+                        id = itemID,
+                        name = name or ("Item #" .. itemID),
+                        icon = icon or Core.GetItemIcon(itemID),
+                        quality = quality or 1,
+                        group = subType or "Trade",
+                        tracked = AM.region.watchlist[itemID] ~= nil,
+                    })
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        return (a.name or ""):lower() < (b.name or ""):lower()
+    end)
+    return list
+end
+
+-- Record a commodity snapshot with 15-minute coalescing and rolling cap
+function Core.RecordSnapshot(itemID, snap)
+    if not AM.region then return end
+    local hist = AM.region.history[itemID]
+    if not hist then
+        hist = {}
+        AM.region.history[itemID] = hist
+    end
+    local now = snap.t or time()
+    snap.t = now
+
+    local last = hist[#hist]
+    if last and (now - last.t) < AM.COALESCE_WINDOW then
+        -- Coalesce rapid re-scans into latest point without losing order-book depth
+        local lastHasDepth = last.hasDepth or (last.p25 and last.min and last.p25 > last.min) or (last.top5Qty and last.qty and last.top5Qty < last.qty)
+        local snapHasDepth = snap.hasDepth or (snap.p25 and snap.min and snap.p25 > snap.min) or (snap.top5Qty and snap.qty and snap.top5Qty < snap.qty)
+        if lastHasDepth and not snapHasDepth and snap.min == last.min then
+            snap.p25 = last.p25
+            snap.med = last.med
+            snap.p75 = last.p75
+            snap.top5Qty = last.top5Qty
+            snap.hasDepth = true
+        end
+        hist[#hist] = snap
+    else
+        table.insert(hist, snap)
+        while #hist > AM.MAX_HISTORY do
+            table.remove(hist, 1)
+        end
+    end
+    AM.Notify("HISTORY_UPDATED", itemID)
+end
+
+-- Equal-weighted Commodity Basket Index (Base = 100.0 at each item's first scan)
+function Core.BuildMacroIndexHistory()
+    if not AM.region then return {} end
+    -- Bucket all tracked commodity scans into 15-minute slots
+    local buckets = {}
+    local basePrice = {}
+    local itemIDs = {}
+    for itemID in pairs(AM.region.watchlist) do
+        local h = AM.region.history[itemID]
+        if h and #h > 0 and h[1].min and h[1].min > 0 then
+            -- Guard basket base against a single-listing bait outlier on scan #1
+            local first = h[1]
+            local bp = first.min
+            if first.p25 and first.p25 > 0 and first.min < (first.p25 * 0.72) then
+                bp = first.p25
+            end
+            basePrice[itemID] = bp
+            table.insert(itemIDs, itemID)
+            for i = 1, #h do
+                local s = h[i]
+                if s.t and s.min and s.min > 0 then
+                    local b = math.floor(s.t / AM.COALESCE_WINDOW) * AM.COALESCE_WINDOW
+                    if not buckets[b] then buckets[b] = { t = s.t, vals = {} } end
+                    if s.t > buckets[b].t then buckets[b].t = s.t end
+                    buckets[b].vals[itemID] = s.min
+                end
+            end
+        end
+    end
+    local keys = {}
+    for b in pairs(buckets) do table.insert(keys, b) end
+    table.sort(keys)
+
+    local lastKnown = {}
+    local out = {}
+    for _, b in ipairs(keys) do
+        local bk = buckets[b]
+        for id, v in pairs(bk.vals) do lastKnown[id] = v end
+        local sumIdx, count = 0, 0
+        for _, id in ipairs(itemIDs) do
+            if lastKnown[id] and basePrice[id] then
+                sumIdx = sumIdx + (lastKnown[id] / basePrice[id]) * 100.0
+                count = count + 1
+            end
+        end
+        if count > 0 then
+            local idxVal = sumIdx / count
+            table.insert(out, { t = bk.t, min = idxVal, med = idxVal, qty = count })
+        end
+    end
+    return out
+end
+
+function Core.GetHistory(key)
+    if not AM.region then return {} end
+    if key == AM.INDEX_KEY then
+        return Core.BuildMacroIndexHistory()
+    end
+    return AM.region.history[key] or {}
+end
+
+-- Event bootstrap & slash commands
+local bootFrame = CreateFrame("Frame")
+bootFrame:RegisterEvent("ADDON_LOADED")
+bootFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+bootFrame:SetScript("OnEvent", function(_, event, arg1)
+    if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
+        Core.InitDB()
+        -- Backfill any watchlisted items that have deeper FULL AH history sitting in realmStats
+        if AM.region and type(AM.region.watchlist) == "table" then
+            for itemID in pairs(AM.region.watchlist) do
+                local hist = AM.region.history and AM.region.history[itemID]
+                local st = AM.region.realmStats and AM.region.realmStats[itemID]
+                if st and type(st.p) == "table" and (not hist or #hist < #st.p) then
+                    Core.SeedHistoryFromRealmStats(itemID)
+                end
+            end
+        end
+        AM.Notify("DB_READY")
+    elseif event == "GET_ITEM_INFO_RECEIVED" and arg1 and AM.region then
+        -- Persist static gear metadata (name/quality/ilvl/reqLevel/icon/slot/class) so WoW cache eviction never hides items
+        if AM.db and type(AM.db.itemCache) == "table" and tonumber(arg1) then
+            local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, icon, _, classID, subClassID = Core.GetItemInfo(arg1)
+            if name and (classID == 2 or classID == 4) then
+                local prev = AM.db.itemCache[arg1]
+                AM.db.itemCache[arg1] = {
+                    n = name,
+                    q = quality or 1,
+                    il = ilvl or 0,
+                    rl = reqLevel or 0,
+                    ic = icon or Core.GetItemIcon(arg1),
+                    el = equipLoc,
+                    cl = classID,
+                    sc = subClassID,
+                    s = (type(prev) == "table") and prev.s or nil,
+                }
+            end
+        end
+        if AM.region.watchlist[arg1] then
+            Core.RefreshItemMeta(arg1)
+            AM.Notify("WATCHLIST_CHANGED", arg1)
+        elseif not Core._cacheTimer then
+            Core._cacheTimer = C_Timer.NewTimer(1.0, function()
+                Core._cacheTimer = nil
+                AM.Notify("ITEM_CACHE_UPDATED")
+            end)
+        end
+    end
+end)
+
+-- Blizzard Keybindings UI labels (Options -> Keybindings -> AddOns -> Azeroth Meteorology)
+BINDING_HEADER_AZEROTHMETEOROLOGY = "Azeroth Meteorology"
+BINDING_NAME_AZEROTHMETEOROLOGY_TOGGLE = "Toggle Trading Terminal"
+BINDING_NAME_AZEROTHMETEOROLOGY_GEAR = "Open Gear Upgrade Finder"
+BINDING_NAME_AZEROTHMETEOROLOGY_FARM = "Start / Stop Farm Session"
+
+function AzerothMeteorology_Toggle()
+    if InCombatLockdown and InCombatLockdown() then
+        local f = _G["AzerothMeteorologyFrame"]
+        if f and f:IsShown() then
+            f:Hide()
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r Cannot open Trading Terminal during combat.")
+        end
+        return
+    end
+    if AM.UI and AM.UI.Toggle then AM.UI.Toggle() end
+end
+
+function AzerothMeteorology_OpenGear()
+    if InCombatLockdown and InCombatLockdown() then
+        print("|cff38bdf8[Azeroth Meteorology]|r Cannot open Gear Upgrade Finder during combat.")
+        return
+    end
+    if AM.UI and AM.UI.OpenTab then
+        AM.UI.OpenTab("GEAR")
+    elseif AM.UI and AM.UI.Toggle then
+        AM.UI.Toggle()
+    end
+end
+
+function AzerothMeteorology_ToggleFarm()
+    if AM.MobLoot then
+        if AM.MobLoot.IsSessionActive() then
+            AM.MobLoot.StopSession()
+        else
+            AM.MobLoot.StartSession()
+        end
+    end
+end
+
+SLASH_AZEROTHMETEOROLOGY1 = "/am"
+SLASH_AZEROTHMETEOROLOGY2 = "/meteo"
+SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
+    local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    cmd = (cmd or ""):lower()
+
+    if cmd == "" or cmd == "show" or cmd == "toggle" then
+        if AM.UI and AM.UI.Toggle then AM.UI.Toggle() end
+    elseif cmd == "add" then
+        local ok, info = Core.AddWatchItem(rest)
+        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(info))
+    elseif cmd == "remove" or cmd == "del" then
+        local id = Core.ParseItemID(rest)
+        if id and Core.RemoveWatchItem(id) then
+            print("|cff38bdf8[Azeroth Meteorology]|r Removed item " .. id)
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r Item not found in watchlist.")
+        end
+    elseif cmd == "scan" then
+        if AM.Scanner and AM.Scanner.StartScan then
+            AM.Scanner.StartScan(true)
+        end
+    elseif cmd == "tooltips" or cmd == "tips" then
+        AM.settings.showTooltips = not AM.settings.showTooltips
+        print("|cff38bdf8[Azeroth Meteorology]|r Item tooltips " .. (AM.settings.showTooltips and "ENABLED" or "DISABLED"))
+        AM.Notify("SELL_REFRESH")
+    elseif cmd == "gear" then
+        if AM.UI and AM.UI.OpenTab then AM.UI.OpenTab("GEAR") elseif AM.UI and AM.UI.Toggle then AM.UI.Toggle() end
+    elseif cmd == "bankalt" or cmd == "alt" then
+        local name = (rest or ""):match("^%s*(.-)%s*$") or ""
+        AM.settings.bankAlt = name
+        if name ~= "" then
+            print("|cff38bdf8[Azeroth Meteorology]|r Saved Bank Alt: " .. name)
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r Cleared saved Bank Alt.")
+        end
+    elseif cmd == "farm" or cmd == "session" then
+        if AM.MobLoot then
+            if AM.MobLoot.IsSessionActive() then AM.MobLoot.StopSession() else AM.MobLoot.StartSession() end
+        end
+    elseif cmd == "lock" or cmd == "keep" then
+        local id = Core.ParseItemID(rest)
+        if id then
+            Core.ToggleIgnoreSell(id)
+            local nm = Core.GetItemInfo(id) or ("Item #" .. id)
+            local locked = AM.settings.ignoredSell and AM.settings.ignoredSell[id]
+            print("|cff38bdf8[Azeroth Meteorology]|r " .. (locked and "Locked Keeper: " or "Unlocked: ") .. nm)
+        elseif AM.UI and AM.UI.OpenTab then
+            AM.UI.OpenTab("KEEPERS")
+        end
+    elseif cmd == "minimap" then
+        AM.settings.showMinimap = not AM.settings.showMinimap
+        print("|cff38bdf8[Azeroth Meteorology]|r Minimap button " .. (AM.settings.showMinimap and "SHOWN" or "HIDDEN"))
+        AM.Notify("MINIMAP_TOGGLE")
+    elseif cmd == "help" then
+        print("|cff38bdf8[Azeroth Meteorology]|r Commands:")
+        print("  /am — toggle market observatory window")
+        print("  /am gear — open Gear Upgrade Finder")
+        print("  /am keep [itemLink] — open Keepers or lock/unlock an item")
+        print("  /am farm — start or stop & save a Farm G/hr session")
+        print("  /am bankalt <Name> — set bank alt for Mail Dumper")
+        print("  /am minimap — toggle minimap ring button")
+        print("  /am tooltips — toggle hover market tooltips")
+        print("  /am add <itemID or Shift-Click link> — track item")
+        print("  /am remove <itemID or link> — stop tracking")
+        print("  /am scan — scan tracked items (at Auction House)")
+    else
+        -- Convenience: if user typed /am [ItemLink] or /am 210796 directly
+        local maybeID = Core.ParseItemID(msg)
+        if maybeID then
+            local ok, info = Core.AddWatchItem(maybeID)
+            print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(info))
+        elseif AM.UI and AM.UI.Toggle then
+            AM.UI.Toggle()
+        end
+    end
+end
+
+-- Best known unit price for any itemID (prefers latest watchlist history, falls back to Full AH realmLatest)
+function Core.GetBestKnownPrice(itemID)
+    if not AM.region or not itemID then return nil, nil end
+    local hist = AM.region.history[itemID]
+    local hLast = hist and hist[#hist]
+    local rLast = AM.region.realmLatest and AM.region.realmLatest[itemID]
+    if hLast and rLast then
+        if (rLast.t or 0) > (hLast.t or 0) then
+            return rLast.min, rLast
+        end
+        return hLast.min, hLast
+    elseif hLast then
+        return hLast.min, hLast
+    elseif rLast then
+        return rLast.min, rLast
+    end
+    return nil, nil
+end
+
+-- Enumerate all tradeable (non-soulbound, non-gray) items in player's bags for the Sell tab
+function Core.GetSellableBagItems()
+    local grouped = {}
+    local list = {}
+    local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or 4)
+
+    for bag = 0, maxBag do
+        local slots = (C_Container and C_Container.GetContainerNumSlots(bag)) or 0
+        for slot = 1, slots do
+            local itemID = C_Container.GetContainerItemID(bag, slot)
+            if itemID then
+                local cinfo = C_Container.GetContainerItemInfo(bag, slot)
+                local isBound = cinfo and cinfo.isBound
+                if not isBound and ItemLocation and C_Item and C_Item.IsBound then
+                    local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
+                    if loc and loc:IsValid() then
+                        local ok, b = pcall(C_Item.IsBound, loc)
+                        if ok and b then isBound = true end
+                    end
+                end
+                if not isBound then
+                    local name, _, quality, _, _, _, subType, maxStack, _, icon, sellPrice = Core.GetItemInfo(itemID)
+                    if (quality or 1) >= 1 then -- exclude poor/gray vendor trash
+                        local isCommodity = (maxStack or 1) > 1
+                        local qty = (cinfo and cinfo.stackCount) or 1
+                        local rec = grouped[itemID]
+                        if not rec then
+                            rec = {
+                                id = itemID,
+                                name = name or ("Item #" .. itemID),
+                                icon = icon or Core.GetItemIcon(itemID),
+                                quality = quality or 1,
+                                group = subType or "Item",
+                                sellPrice = sellPrice or 0,
+                                isCommodity = isCommodity,
+                                totalQty = qty,
+                                bag = bag,
+                                slot = slot,
+                                slotQty = qty,
+                            }
+                            grouped[itemID] = rec
+                            table.insert(list, rec)
+                        else
+                            rec.totalQty = rec.totalQty + qty
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if a.isCommodity ~= b.isCommodity then return a.isCommodity end
+        return (a.name or ""):lower() < (b.name or ""):lower()
+    end)
+    return list
+end
+
+-- Hardware-event-safe one-click listing at target unitPrice
+function Core.PostBagItem(item, unitPrice, duration)
+    if not item or not unitPrice or unitPrice <= 0 then
+        return false, "No valid market price yet — scan first."
+    end
+    if not AM.Scanner or not AM.Scanner.GetStatus().ahOpen then
+        return false, "Open the Auction House first to list items."
+    end
+    if not ItemLocation or not C_AuctionHouse then
+        return false, "Auction House API unavailable."
+    end
+
+    -- Guard against WoW: Forever's known sub-1s gear AH lockup bug
+    if (not item.isCommodity) and unitPrice < 100 then
+        unitPrice = 100
+    end
+
+    local loc = ItemLocation:CreateFromBagAndSlot(item.bag, item.slot)
+    if not loc or not loc:IsValid() then
+        return false, "Item moved in bags — refresh Sell tab."
+    end
+
+    duration = duration or (AM.settings and AM.settings.sellDuration) or 2
+    local ok, res
+    if item.isCommodity then
+        local qty = math.max(1, item.totalQty or item.slotQty or 1)
+        ok, res = pcall(C_AuctionHouse.PostCommodity, loc, duration, qty, unitPrice)
+    else
+        ok, res = pcall(C_AuctionHouse.PostItem, loc, duration, 1, nil, unitPrice)
+    end
+    if not ok then
+        return false, "Post failed: " .. tostring(res)
+    end
+    C_Timer.After(0.5, function()
+        if AM.Ledger then
+            AM.Ledger.SnapshotBags()
+            AM.Ledger.QueryOwnedOrders()
+        end
+        AM.Notify("SELL_REFRESH")
+    end)
+    return true, string.format("Listed %s x%d @ %s", item.name, item.isCommodity and item.totalQty or 1, Core.FormatGold(unitPrice))
+end
+
+function Core.ToggleIgnoreSell(itemID)
+    if not AM.settings or not itemID then return end
+    if type(AM.settings.ignoredSell) ~= "table" then AM.settings.ignoredSell = {} end
+    if AM.settings.ignoredSell[itemID] then
+        AM.settings.ignoredSell[itemID] = nil
+    else
+        AM.settings.ignoredSell[itemID] = true
+    end
+    AM.Notify("SELL_REFRESH")
+end
+
+function Core.SearchAHItem(itemName)
+    if not itemName or itemName == "" then return false, "No item name." end
+    if not AM.Scanner or not AM.Scanner.GetStatus().ahOpen then
+        return false, "Open the Auction House first to search."
+    end
+    if AuctionHouseFrame and AuctionHouseFrame:IsShown() then
+        if AuctionHouseFrame.SetDisplayMode and AuctionHouseFrameDisplayMode and AuctionHouseFrameDisplayMode.Buy then
+            pcall(AuctionHouseFrame.SetDisplayMode, AuctionHouseFrame, AuctionHouseFrameDisplayMode.Buy)
+        end
+        if AuctionHouseFrame.SearchBar and AuctionHouseFrame.SearchBar.SearchBox then
+            pcall(function()
+                AuctionHouseFrame.SearchBar.SearchBox:SetText(itemName)
+                if AuctionHouseFrame.SearchBar.StartSearch then
+                    AuctionHouseFrame.SearchBar:StartSearch()
+                end
+            end)
+            return true, "Searching AH for " .. itemName
+        end
+    end
+    if C_AuctionHouse and C_AuctionHouse.SendBrowseQuery then
+        local ok = pcall(C_AuctionHouse.SendBrowseQuery, {
+            searchString = itemName,
+            sorts = {},
+            filters = {},
+            itemClassFilters = {},
+        })
+        if ok then return true, "Searching AH for " .. itemName end
+    end
+    return false, "Unable to trigger AH search."
+end
