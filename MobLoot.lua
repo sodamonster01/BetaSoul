@@ -221,6 +221,9 @@ local function captureLootWindow()
                             local link = GetLootSlotLink and GetLootSlotLink(slot)
                             local itemID = (not isSecret(link)) and link and tonumber(link:match("item:(%d+)"))
                             if itemID and itemID > 0 then
+                                if AM.Core and AM.Core.CacheItemMeta then
+                                    AM.Core.CacheItemMeta(itemID, (not isSecret(lootName)) and lootName or nil)
+                                end
                                 local q = (src.qty and src.qty > 0) and src.qty or lootQty
                                 rec.drops[itemID] = (rec.drops[itemID] or 0) + q
                                 if activeSession then
@@ -255,6 +258,9 @@ local function captureLootWindow()
                             local link = GetLootSlotLink and GetLootSlotLink(slot)
                             local itemID = (not isSecret(link)) and link and tonumber(link:match("item:(%d+)"))
                             if itemID and itemID > 0 then
+                                if AM.Core and AM.Core.CacheItemMeta then
+                                    AM.Core.CacheItemMeta(itemID, (not isSecret(lootName)) and lootName or nil)
+                                end
                                 local q = (src.qty and src.qty > 0) and src.qty or lootQty
                                 rec.drops[itemID] = (rec.drops[itemID] or 0) + q
                                 if activeSession then
@@ -276,7 +282,13 @@ end
 
 -- Live valuation of a single dropped item unit (matches Future Gains: max(vendor, net AH))
 local function getDropUnitValue(itemID)
-    local name, _, quality, _, _, _, _, _, _, _, sellPrice = AM.Core.GetItemInfo(itemID)
+    local name, quality, sellPrice
+    if AM.Core and AM.Core.GetCachedItemBasic then
+        name, quality, sellPrice = AM.Core.GetCachedItemBasic(itemID)
+    else
+        local _
+        name, _, quality, _, _, _, _, _, _, _, sellPrice = AM.Core.GetItemInfo(itemID)
+    end
     sellPrice = sellPrice or 0
     quality = quality or 1
     local val = sellPrice

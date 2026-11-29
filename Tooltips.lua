@@ -96,10 +96,14 @@ local function appendMarketLines(tooltip, itemID)
     end
 
     local wlEntry = AM.region and AM.region.watchlist and AM.region.watchlist[itemID]
-    if wlEntry and wlEntry.targetBuy and wlEntry.targetBuy > 0 then
-        local isHit = (sum.min and sum.min > 0 and sum.min <= wlEntry.targetBuy)
+    local effTarget, tgtLabel, isPct = AM.Core.GetEffectiveWatchTarget(wlEntry, sum.median)
+    if tgtLabel then
+        local isHit = (effTarget and effTarget > 0 and sum.min and sum.min > 0 and sum.min <= effTarget)
+        local leftStr = isPct
+            and ("  Deal Alert: <= " .. tgtLabel .. (effTarget and (" (~" .. AM.Core.FormatGoldColored(effTarget) .. ")") or " vs typical"))
+            or ("  Deal Alert: <= " .. AM.Core.FormatGoldColored(effTarget))
         tooltip:AddDoubleLine(
-            "  Deal Alert: <= " .. AM.Core.FormatGoldColored(wlEntry.targetBuy),
+            leftStr,
             isHit and "DEAL HIT!" or "Watching",
             0.75, 0.82, 0.90,
             isHit and 0.20 or 0.58, isHit and 0.83 or 0.64, isHit and 0.60 or 0.72

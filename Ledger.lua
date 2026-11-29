@@ -86,9 +86,14 @@ function Ledger.RecordMailIndex(i)
         end
         party = playerName or ""
     elseif invType == "buyer" then
+        -- WoW: Forever 1.60.1 commodity buyer invoices return bogus qty/1c values in GetInboxInvoiceInfo
+        -- and re-fire mid-loot. Commodity buys are logged with exact copper precision at ConfirmCommoditiesPurchase.
+        if commerceAuction then
+            return false
+        end
         kind = "BUY"
         local rawAmt = (buyout and buyout > 0) and buyout or (bid or 0)
-        -- Sum actual attached item stacks (commodity invoices often split across attachments or report count=1)
+        -- Sum actual attached item stacks
         local attachedQty = 0
         local attachedItemID = nil
         if GetInboxItem then
@@ -101,23 +106,19 @@ function Ledger.RecordMailIndex(i)
                 end
             end
         end
+        -- Ignore post-loot empty mail re-scans and bogus 1c commodity fallback invoices
+        if attachedQty == 0 or rawAmt <= 1 then
+            return false
+        end
         buyItemID = attachedItemID
         qty = math.max(tonumber(count) or 0, attachedQty, 1)
         gross = rawAmt
-        -- 1) Prefer exact wallet deduction captured at ConfirmCommoditiesPurchase if available
+        -- Skip if this exact item purchase was already logged directly via ConfirmCommoditiesPurchase
         local normName = itemName and tostring(itemName):lower() or ""
         local rb = normName ~= "" and recentBuys[normName]
-        if rb and (time() - (rb.t or 0)) <= 600 and rb.spent and rb.spent > 0 then
-            if rb.qty == qty or attachedQty == rb.qty then
-                gross = rb.spent
-                recentBuys[normName] = nil
-            end
-        elseif qty > 1 and rawAmt > 0 then
-            -- 2) Commodity buyer invoices report unit price in bid/buyout; verify against known AH floor before multiplying
-            local ahMin = attachedItemID and AM.Core.GetBestKnownPrice(attachedItemID) or nil
-            if commerceAuction or (ahMin and ahMin > 0 and rawAmt <= ahMin * 1.6) then
-                gross = rawAmt * qty
-            end
+        if rb and (time() - (rb.t or 0)) <= 600 and (rb.remQty or 0) > 0 then
+            rb.remQty = math.max(0, (rb.remQty or 0) - qty)
+            return false
         end
         net = -gross
         party = playerName or ""
@@ -314,12 +315,13 @@ if hooksecurefunc then
     if TakeInboxItem then hooksecurefunc("TakeInboxItem", onLootMail) end
     if AutoLootMailItem then hooksecurefunc("AutoLootMailItem", onLootMail) end
     if C_AuctionHouse and C_AuctionHouse.ConfirmCommoditiesPurchase then
-        hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
-            local name = itemID and AM.Core.GetItemInfo(itemID)
+        hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity, totalPrice)
+            local name = itemID and (AM.Core.GetItemInfo(itemID) or (AM.Core.GetCachedItemBasic and select(1, AM.Core.GetCachedItemBasic(itemID))))
             pendingBuy = {
-                itemID = itemID,
+                itemID = tonumber(itemID),
                 name = name,
-                qty = tonumber(quantity) or 1,
+                qty = math.max(1, tonumber(quantity) or 1),
+                quotedTotal = tonumber(totalPrice) or 0,
                 moneyBefore = (GetMoney and GetMoney()) or 0,
                 t = time(),
             }
@@ -637,13 +639,42 @@ evFrame:SetScript("OnEvent", function(_, event)
     elseif (event == "PLAYER_MONEY" or event == "COMMODITY_PURCHASE_SUCCEEDED") and pendingBuy then
         Ledger.SnapshotWallet()
         local now = time()
-        if (now - (pendingBuy.t or 0)) <= 4 then
+        if (now - (pendingBuy.t or 0)) <= 6 then
             local curMoney = (GetMoney and GetMoney()) or 0
             local spent = (pendingBuy.moneyBefore or 0) - curMoney
+            if spent <= 0 and event == "COMMODITY_PURCHASE_SUCCEEDED" and (pendingBuy.quotedTotal or 0) > 0 then
+                spent = pendingBuy.quotedTotal
+            end
             if spent > 0 then
-                local nm = pendingBuy.name or (pendingBuy.itemID and AM.Core.GetItemInfo(pendingBuy.itemID))
-                if nm and nm ~= "" then
-                    recentBuys[tostring(nm):lower()] = { qty = pendingBuy.qty, spent = spent, t = now }
+                local itemID = pendingBuy.itemID
+                local qty = math.max(1, pendingBuy.qty or 1)
+                local nm = pendingBuy.name or (itemID and AM.Core.GetItemInfo(itemID)) or (itemID and ("Item #" .. itemID)) or "Commodity"
+                local norm = tostring(nm):lower()
+                -- Track remaining mailbox qty so split commodity mails never double-log
+                local prevRB = recentBuys[norm]
+                local prevRem = (prevRB and (now - (prevRB.t or 0)) <= 600 and prevRB.remQty) or 0
+                recentBuys[norm] = { qty = qty, remQty = prevRem + qty, spent = spent, t = now }
+
+                -- Log 1 exact commodity BUY transaction immediately (no split-mail or bogus 1c invoice drift)
+                if AM.region and AM.region.ledger and type(AM.region.ledger.txs) == "table" then
+                    Ledger.RecordPurchaseBasis(itemID, nm, qty, spent, now)
+                    table.insert(AM.region.ledger.txs, {
+                        t = now,
+                        char = Ledger.GetCharKey(),
+                        kind = "BUY",
+                        item = nm,
+                        itemID = itemID,
+                        qty = qty,
+                        gross = spent,
+                        cut = 0,
+                        deposit = 0,
+                        net = -spent,
+                        party = "Auction House",
+                    })
+                    while #AM.region.ledger.txs > 2000 do
+                        table.remove(AM.region.ledger.txs, 1)
+                    end
+                    AM.Notify("LEDGER_UPDATED", 1)
                 end
                 pendingBuy = nil
             end
@@ -653,30 +684,66 @@ evFrame:SetScript("OnEvent", function(_, event)
     end
 end)
 
--- Auto-heal prior SALE rows & rebuild honest moving-average flip lots chronologically (one-time v1.4.1 migration)
+-- Auto-heal prior SALE rows, scrub pre-v1.7.0 duplicate/1c commodity BUY ghosts, & rebuild honest flip lots
 AM.Subscribe(function(event)
     if event == "DB_READY" and AM.region and AM.region.ledger and type(AM.region.ledger.txs) == "table" then
         if type(AM.region.purchaseBasis) ~= "table" then AM.region.purchaseBasis = {} end
+        local txs = AM.region.ledger.txs
+        local needReplay = (not AM.region.flipBasisV141)
+
+        if not AM.region.buyGhostFixV170 then
+            AM.region.buyGhostFixV170 = true
+            local cleaned = {}
+            local removed = 0
+            for idx, tx in ipairs(txs) do
+                local drop = false
+                if tx and tx.kind == "BUY" and (tx.qty or 0) > 1 then
+                    local g = tx.gross or 0
+                    local q = tx.qty or 0
+                    -- 1) Drop 1c-per-unit post-loot ghost invoices (gross == qty)
+                    if g == q then
+                        drop = true
+                    -- 2) Drop qty*qty duplicate invoice logged within 15s of the real wallet-delta BUY
+                    elseif g == (q * q) then
+                        for j, other in ipairs(txs) do
+                            if j ~= idx and other and other.kind == "BUY"
+                                and other.item == tx.item and other.char == tx.char
+                                and other.qty == q and math.abs((other.t or 0) - (tx.t or 0)) <= 15
+                                and (other.gross or 0) > q and (other.gross or 0) ~= (q * q) then
+                                drop = true
+                                break
+                            end
+                        end
+                    end
+                end
+                if drop then
+                    removed = removed + 1
+                else
+                    table.insert(cleaned, tx)
+                end
+            end
+            if removed > 0 then
+                AM.region.ledger.txs = cleaned
+                txs = cleaned
+                needReplay = true
+            end
+        end
+
         local hasBasis = next(AM.region.purchaseBasis) ~= nil
-        for _, tx in ipairs(AM.region.ledger.txs) do
+        for _, tx in ipairs(txs) do
             if tx and tx.kind == "SALE" and (tx.net or 0) > 0 and (tx.gross or 0) < tx.net then
                 tx.gross = tx.net + (tx.cut or 0)
             elseif (not hasBasis) and tx and tx.kind == "BUY" and (tx.gross or 0) > 0 then
                 Ledger.RecordPurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.t, false)
             end
         end
-        if not AM.region.flipBasisV141 then
+
+        if needReplay then
             AM.region.flipBasisV141 = true
-            -- Reset open lot pools while preserving permanent You Paid (lastUnit/avgUnit) history
-            for _, rec in pairs(AM.region.purchaseBasis) do
-                if type(rec) == "table" then
-                    rec.openQty = 0
-                    rec.openCost = 0
-                end
-            end
-            for _, tx in ipairs(AM.region.ledger.txs) do
+            AM.region.purchaseBasis = {}
+            for _, tx in ipairs(txs) do
                 if tx and tx.kind == "BUY" and (tx.gross or 0) > 0 then
-                    Ledger.RecordPurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.t, true)
+                    Ledger.RecordPurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.t, false)
                 elseif tx and tx.kind == "SALE" and tx.item then
                     local cb, rp, rpct, fq = Ledger.ConsumePurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.net or tx.gross or 0)
                     tx.costBasis = cb

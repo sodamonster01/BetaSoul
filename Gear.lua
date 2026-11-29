@@ -214,7 +214,7 @@ end
 -- Resolve static gear metadata via live client cache with persistent DB fallback (prevents cache-eviction flicker)
 local function resolveGearMeta(itemID)
     local cache = AM.db and AM.db.itemCache
-    local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, ic, _, classID, subClassID = AM.Core.GetItemInfo(itemID)
+    local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, ic, sellPrice, classID, subClassID = AM.Core.GetItemInfo(itemID)
     if name then
         if type(cache) == "table" then
             local prev = cache[itemID]
@@ -227,6 +227,7 @@ local function resolveGearMeta(itemID)
                 el = equipLoc,
                 cl = classID,
                 sc = subClassID,
+                sp = (sellPrice ~= nil) and sellPrice or ((type(prev) == "table") and prev.sp or nil),
                 s = (type(prev) == "table") and prev.s or nil,
             }
         end
@@ -239,15 +240,128 @@ local function resolveGearMeta(itemID)
     return nil, nil, nil, nil, nil
 end
 
--- Audit all equipped gear slots, sorted worst-lagging first
-function Gear.GetEquippedAudit()
+local function getCurrentPlayerIdentity()
+    local curName = nil
+    if UnitName then
+        local ok, n = pcall(UnitName, "player")
+        if ok and type(n) == "string" and n ~= "" and (not isSecret(n)) then
+            curName = n
+        end
+    end
     local playerLevel = (UnitLevel and UnitLevel("player")) or 1
     local classLoc, classFile = "Adventurer", "WARRIOR"
     if UnitClass then
-        local l, f = UnitClass("player")
-        if l then classLoc = l end
-        if f then classFile = f end
+        local okC, l, f = pcall(UnitClass, "player")
+        if okC then
+            if l and (not isSecret(l)) then classLoc = l end
+            if f and (not isSecret(f)) then classFile = f end
+        end
     end
+    return curName or "You", playerLevel, classLoc, classFile
+end
+
+-- List current character + all snapshotted alts in SavedVariables for the GEAR / Essentials character switcher
+function Gear.GetAvailableCharacters()
+    local curName, curLvl, curClassLoc, curClassFile = getCurrentPlayerIdentity()
+    local out = {
+        {
+            name = curName,
+            level = curLvl,
+            classLoc = curClassLoc,
+            classFile = curClassFile,
+            isCurrent = true,
+        },
+    }
+    local alts = {}
+    if AM.region and type(AM.region.characters) == "table" then
+        for cname, rec in pairs(AM.region.characters) do
+            if type(rec) == "table" and cname ~= curName then
+                table.insert(alts, {
+                    name = rec.name or cname,
+                    level = rec.level or 1,
+                    classLoc = rec.classLoc or "Adventurer",
+                    classFile = rec.classFile or "WARRIOR",
+                    isCurrent = false,
+                    updatedAt = rec.updatedAt or 0,
+                })
+            end
+        end
+    end
+    table.sort(alts, function(a, b)
+        if a.level ~= b.level then return a.level > b.level end
+        return tostring(a.name) < tostring(b.name)
+    end)
+    for _, a in ipairs(alts) do
+        table.insert(out, a)
+    end
+    return out
+end
+
+-- Audit all equipped gear slots (current player or any snapshotted alt), sorted worst-lagging first
+function Gear.GetEquippedAudit(targetCharName)
+    local curName, curLvl, curClassLoc, curClassFile = getCurrentPlayerIdentity()
+    local useAlt = targetCharName and targetCharName ~= "" and targetCharName ~= curName
+        and AM.region and type(AM.region.characters) == "table"
+        and type(AM.region.characters[targetCharName]) == "table"
+
+    if useAlt then
+        local snap = AM.region.characters[targetCharName]
+        local playerLevel = snap.level or 1
+        local classLoc = snap.classLoc or "Adventurer"
+        local classFile = snap.classFile or "WARRIOR"
+        local snapSlots = (type(snap.slots) == "table") and snap.slots or {}
+        local slots = {}
+
+        for _, def in ipairs(GEAR_SLOTS) do
+            local srec = snapSlots[def.key]
+            if (not srec) and def.key == "TWOHAND" then
+                srec = snapSlots["MAINHAND"]
+            end
+            local itemID = srec and srec.itemID or nil
+            local isEmpty = (not itemID) or (srec and srec.isEmpty)
+            local ilvl = (not isEmpty and srec and srec.ilvl) or 0
+            local reqLevel = (not isEmpty and srec and srec.reqLevel) or 0
+            local name = (not isEmpty and srec and srec.name) or "(Empty)"
+            local quality = (not isEmpty and srec and srec.quality) or 0
+            local icon = (not isEmpty and itemID and AM.Core.GetItemIcon(itemID)) or 134400
+            local effLvl = (reqLevel and reqLevel > 0) and reqLevel or (ilvl > 0 and math.max(1, ilvl - 5) or 0)
+            local lag = isEmpty and (playerLevel + 20) or (playerLevel - effLvl)
+
+            table.insert(slots, {
+                slotID = def.id,
+                key = def.key,
+                label = def.label,
+                locs = def.locs,
+                itemID = itemID,
+                name = name,
+                quality = quality,
+                ilvl = ilvl,
+                reqLevel = reqLevel,
+                effLvl = effLvl,
+                lag = lag,
+                icon = icon,
+                isEmpty = isEmpty and true or false,
+            })
+        end
+
+        table.sort(slots, function(a, b)
+            if a.lag ~= b.lag then return a.lag > b.lag end
+            return a.ilvl < b.ilvl
+        end)
+
+        return {
+            charName = snap.name or targetCharName,
+            isAlt = true,
+            updatedAt = snap.updatedAt or 0,
+            playerLevel = playerLevel,
+            classLoc = classLoc,
+            classFile = classFile,
+            slots = slots,
+        }
+    end
+
+    local playerLevel = curLvl
+    local classLoc, classFile = curClassLoc, curClassFile
 
     local slots = {}
     for _, def in ipairs(GEAR_SLOTS) do
@@ -315,6 +429,8 @@ function Gear.GetEquippedAudit()
     end)
 
     return {
+        charName = curName,
+        isAlt = false,
         playerLevel = playerLevel,
         classLoc = classLoc,
         classFile = classFile,

@@ -683,7 +683,7 @@ function Logistics.GetFloodedBagItems(thresholdPct)
     if not C_Container or not C_Container.GetContainerNumSlots or not AM.Stats or not AM.Stats.GetItemMarketSummary then
         return list
     end
-    thresholdPct = thresholdPct or -20
+    thresholdPct = thresholdPct or -10
     local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or 4)
     local ignored = (AM.settings and AM.settings.ignoredSell) or {}
 
@@ -786,7 +786,7 @@ end
 
 local function updateBankFloodBtn()
     if not bankFloodBtn or not BankFrame or not BankFrame:IsShown() then return end
-    local items = Logistics.GetFloodedBagItems(-20)
+    local items = Logistics.GetFloodedBagItems(-10)
     bankFloodBtn._items = items
     bankFloodBtn._label:SetText(string.format("Flood (%d)", #items))
     if #items > 0 then
@@ -823,10 +823,10 @@ local function ensureBankFloodBtn()
         end)
 
         b:SetScript("OnEnter", function(self)
-            local items = Logistics.GetFloodedBagItems(-20)
+            local items = Logistics.GetFloodedBagItems(-10)
             self._items = items
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-            GameTooltip:AddLine("Store Flooded Stock (<= -20% vs Med)", 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("Store Flooded Stock (<= -10% vs Med)", 0.22, 0.74, 0.97)
             if #items == 0 then
                 GameTooltip:AddLine("No flooded/depressed items in your bags right now.", 0.58, 0.64, 0.72)
             else
@@ -851,9 +851,9 @@ local function ensureBankFloodBtn()
         b:SetScript("OnClick", function()
             if not BankFrame or not BankFrame:IsShown() then return end
             if InCombatLockdown and InCombatLockdown() then return end
-            local items = Logistics.GetFloodedBagItems(-20)
+            local items = Logistics.GetFloodedBagItems(-10)
             if #items == 0 then
-                print("|cff38bdf8[Azeroth Meteorology]|r No flooded stock (<= -20% vs median) in bags.")
+                print("|cff38bdf8[Azeroth Meteorology]|r No flooded stock (<= -10% vs median) in bags.")
                 updateBankFloodBtn()
                 return
             end
@@ -864,10 +864,10 @@ local function ensureBankFloodBtn()
                 end
             end
             C_Timer.After(0.35, function()
-                local afterItems = Logistics.GetFloodedBagItems(-20)
+                local afterItems = Logistics.GetFloodedBagItems(-10)
                 local actual = math.max(0, beforeCount - #afterItems)
                 local tail = (#afterItems > 0) and (" (" .. #afterItems .. " left — click again or bank full)") or ""
-                print(string.format("|cff38bdf8[Azeroth Meteorology]|r Warehoused %d flooded stack(s) (<= -20%% vs med) into Bank.%s", actual, tail))
+                print(string.format("|cff38bdf8[Azeroth Meteorology]|r Warehoused %d flooded stack(s) (<= -10%% vs med) into Bank.%s", actual, tail))
                 updateBankFloodBtn()
                 updateBagPills()
                 if AM.Ledger and AM.Ledger.SnapshotBank then AM.Ledger.SnapshotBank() end

@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "1.6.0"
+AM.VERSION = "1.7.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -40,6 +40,172 @@ function Core.GetItemIcon(itemID)
         return GetItemIcon(itemID)
     end
     return 134400 -- question mark
+end
+
+-- Permanent item metadata cache helper (prevents WoW client cache eviction -> "Item #..." & 0c vendor EV)
+local itemLoadRequested = {}
+
+function Core.CacheItemMeta(itemID, fallbackName)
+    itemID = tonumber(itemID)
+    if not itemID or itemID <= 0 or not AM.db or type(AM.db.itemCache) ~= "table" then return end
+    local cache = AM.db.itemCache
+    local prev = cache[itemID]
+    local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, icon, sellPrice, classID, subClassID = Core.GetItemInfo(itemID)
+    if name then
+        if type(prev) ~= "table" then prev = {}; cache[itemID] = prev end
+        prev.n = name
+        prev.q = quality or prev.q or 1
+        if ilvl and ilvl > 0 then prev.il = ilvl end
+        if reqLevel and reqLevel > 0 then prev.rl = reqLevel end
+        prev.ic = icon or prev.ic or Core.GetItemIcon(itemID)
+        if equipLoc and equipLoc ~= "" then prev.el = equipLoc end
+        if classID ~= nil then prev.cl = classID end
+        if subClassID ~= nil then prev.sc = subClassID end
+        if sellPrice ~= nil then prev.sp = sellPrice end
+    elseif type(fallbackName) == "string" and fallbackName ~= "" then
+        if type(prev) ~= "table" then prev = {}; cache[itemID] = prev end
+        if not prev.n then prev.n = fallbackName end
+        if not prev.ic then prev.ic = Core.GetItemIcon(itemID) end
+        if not itemLoadRequested[itemID] and C_Item and C_Item.RequestLoadItemDataByID then
+            itemLoadRequested[itemID] = true
+            pcall(C_Item.RequestLoadItemDataByID, itemID)
+        end
+    end
+end
+
+-- Returns name, quality, sellPrice, icon using live WoW cache with persistent itemCache fallback + auto self-heal
+function Core.GetCachedItemBasic(itemID)
+    itemID = tonumber(itemID)
+    if not itemID or itemID <= 0 then return nil, 1, 0, 134400 end
+    local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, icon, sellPrice, classID, subClassID = Core.GetItemInfo(itemID)
+    local cache = AM.db and AM.db.itemCache
+    if name then
+        if type(cache) == "table" then
+            local prev = cache[itemID]
+            if type(prev) ~= "table" then prev = {}; cache[itemID] = prev end
+            prev.n = name
+            prev.q = quality or prev.q or 1
+            if ilvl and ilvl > 0 then prev.il = ilvl end
+            if reqLevel and reqLevel > 0 then prev.rl = reqLevel end
+            prev.ic = icon or prev.ic or Core.GetItemIcon(itemID)
+            if equipLoc and equipLoc ~= "" then prev.el = equipLoc end
+            if classID ~= nil then prev.cl = classID end
+            if subClassID ~= nil then prev.sc = subClassID end
+            if sellPrice ~= nil then prev.sp = sellPrice end
+        end
+        return name, quality or 1, sellPrice or 0, icon or Core.GetItemIcon(itemID)
+    end
+    local c = (type(cache) == "table") and cache[itemID] or nil
+    if (not c or not c.n or c.sp == nil) and not itemLoadRequested[itemID] and C_Item and C_Item.RequestLoadItemDataByID then
+        itemLoadRequested[itemID] = true
+        pcall(C_Item.RequestLoadItemDataByID, itemID)
+    end
+    if type(c) == "table" then
+        return c.n, c.q or 1, c.sp or 0, c.ic or Core.GetItemIcon(itemID)
+    end
+    return nil, 1, 0, Core.GetItemIcon(itemID)
+end
+
+function Core.GetBagItemCount(itemID)
+    itemID = tonumber(itemID)
+    if not itemID or itemID <= 0 then return 0 end
+    if C_Item and C_Item.GetItemCount then
+        local ok, n = pcall(C_Item.GetItemCount, itemID, false, false, false)
+        if ok and type(n) == "number" then return n end
+    elseif GetItemCount then
+        local ok, n = pcall(GetItemCount, itemID, false)
+        if ok and type(n) == "number" then return n end
+    end
+    return 0
+end
+
+-- Level-scaled Town-Run Essentials catalog (Classic / WoW: Forever 1.60.1)
+local ESSENTIALS_WATER = {
+    { minLvl = 45, id = 8766, name = "Morning Glory Dew",       stack = 20, vendorUnit = 800 },
+    { minLvl = 35, id = 1645, name = "Moonberry Juice",         stack = 20, vendorUnit = 400 },
+    { minLvl = 25, id = 1708, name = "Sweet Nectar",            stack = 20, vendorUnit = 200 },
+    { minLvl = 15, id = 1205, name = "Melon Juice",             stack = 20, vendorUnit = 100 },
+    { minLvl = 5,  id = 1179, name = "Ice Cold Milk",           stack = 20, vendorUnit = 25  },
+    { minLvl = 1,  id = 159,  name = "Refreshing Spring Water", stack = 20, vendorUnit = 5   },
+}
+
+local ESSENTIALS_BANDAGE = {
+    { minLvl = 55, id = 14530, name = "Heavy Runecloth Bandage", stack = 20 },
+    { minLvl = 50, id = 8545,  name = "Heavy Mageweave Bandage", stack = 20 },
+    { minLvl = 42, id = 8544,  name = "Mageweave Bandage",       stack = 20 },
+    { minLvl = 32, id = 6451,  name = "Heavy Silk Bandage",      stack = 20 },
+    { minLvl = 22, id = 6450,  name = "Silk Bandage",            stack = 20 },
+    { minLvl = 12, id = 3531,  name = "Heavy Wool Bandage",      stack = 20 },
+    { minLvl = 1,  id = 2581,  name = "Heavy Linen Bandage",     stack = 20 },
+}
+
+local ESSENTIALS_HEAL_POT = {
+    { minLvl = 45, id = 13446, name = "Major Healing Potion",    stack = 5 },
+    { minLvl = 35, id = 3928,  name = "Superior Healing Potion", stack = 5 },
+    { minLvl = 21, id = 1710,  name = "Greater Healing Potion",  stack = 5 },
+    { minLvl = 12, id = 929,   name = "Healing Potion",          stack = 5 },
+    { minLvl = 3,  id = 858,   name = "Lesser Healing Potion",   stack = 5 },
+    { minLvl = 1,  id = 118,   name = "Minor Healing Potion",    stack = 5 },
+}
+
+local ESSENTIALS_MANA_POT = {
+    { minLvl = 49, id = 13444, name = "Major Mana Potion",       stack = 5 },
+    { minLvl = 41, id = 13443, name = "Superior Mana Potion",    stack = 5 },
+    { minLvl = 31, id = 6149,  name = "Greater Mana Potion",     stack = 5 },
+    { minLvl = 22, id = 3827,  name = "Mana Potion",             stack = 5 },
+    { minLvl = 14, id = 3385,  name = "Lesser Mana Potion",      stack = 5 },
+    { minLvl = 5,  id = 2455,  name = "Minor Mana Potion",       stack = 5 },
+}
+
+local function pickTier(tbl, lvl)
+    for _, row in ipairs(tbl) do
+        if lvl >= row.minLvl then return row end
+    end
+    return tbl[#tbl]
+end
+
+function Core.GetEssentialsForCharacter(level, classFile)
+    level = tonumber(level) or (UnitLevel and UnitLevel("player")) or 1
+    if not classFile and UnitClass then
+        local _, cf = UnitClass("player")
+        classFile = cf
+    end
+    local usesMana = (classFile ~= "WARRIOR" and classFile ~= "ROGUE")
+    local raw = {}
+    if usesMana then
+        table.insert(raw, { cat = "WATER",   item = pickTier(ESSENTIALS_WATER, level) })
+    end
+    table.insert(raw, { cat = "BANDAGE", item = pickTier(ESSENTIALS_BANDAGE, level) })
+    table.insert(raw, { cat = "HEAL",    item = pickTier(ESSENTIALS_HEAL_POT, level) })
+    if usesMana and level >= 5 then
+        table.insert(raw, { cat = "MANA", item = pickTier(ESSENTIALS_MANA_POT, level) })
+    end
+
+    local out = {}
+    for _, r in ipairs(raw) do
+        local it = r.item
+        local liveName, _, _, _, _, _, _, maxStack, _, liveIcon = Core.GetItemInfo(it.id)
+        local stackSize = (type(maxStack) == "number" and maxStack > 0) and maxStack or it.stack
+        local ahMin = Core.GetBestKnownPrice(it.id)
+        local stackPrice = (ahMin and ahMin > 0) and (ahMin * stackSize) or nil
+        local vendorStack = (it.vendorUnit and it.vendorUnit > 0) and (it.vendorUnit * stackSize) or nil
+        local vendorTrap = (ahMin and it.vendorUnit and ahMin > it.vendorUnit) and true or false
+        table.insert(out, {
+            cat = r.cat,
+            id = it.id,
+            name = liveName or it.name,
+            icon = liveIcon or Core.GetItemIcon(it.id),
+            stack = stackSize,
+            inBags = Core.GetBagItemCount(it.id),
+            ahUnit = ahMin,
+            stackPrice = stackPrice,
+            vendorUnit = it.vendorUnit,
+            vendorStack = vendorStack,
+            vendorTrap = vendorTrap,
+            minLvl = it.minLvl,
+        })
+    end
+    return out
 end
 
 function Core.GetMarketKey()
@@ -339,6 +505,12 @@ function Core.AddWatchItem(itemID)
     end
 
     local name, _, quality, _, _, _, subType, _, _, icon, _, classID = Core.GetItemInfo(itemID)
+    if not name then
+        local cn, cq, _, cic = Core.GetCachedItemBasic(itemID)
+        name = cn
+        quality = quality or cq
+        icon = icon or cic
+    end
     wl[itemID] = {
         id = itemID,
         name = name or ("Item #" .. itemID),
@@ -390,7 +562,45 @@ function Core.ParseGoldInput(text)
     return nil
 end
 
-function Core.SetWatchTarget(itemID, copper)
+-- Parse deal alert input: fixed gold ("8g", "2s 50c"), % below typical ("-10%", "15%"), or "clear"
+function Core.ParseDealTarget(text)
+    if type(text) == "number" then
+        if text <= 0 then return "CLEAR", 0 end
+        return "GOLD", math.floor(text + 0.5)
+    end
+    if type(text) ~= "string" then return nil, nil end
+    local s = text:lower():match("^%s*(.-)%s*$")
+    if s == "" or s == "0" or s == "clear" or s == "off" or s == "none" then
+        return "CLEAR", 0
+    end
+    local pct = tonumber(s:match("^%-?(%d+%.?%d*)%s*%%$"))
+    if pct then
+        pct = math.max(1, math.min(95, pct))
+        return "PCT", -pct
+    end
+    local copper = Core.ParseGoldInput(s)
+    if copper ~= nil then
+        if copper <= 0 then return "CLEAR", 0 end
+        return "GOLD", copper
+    end
+    return nil, nil
+end
+
+function Core.GetEffectiveWatchTarget(entry, median)
+    if type(entry) ~= "table" then return nil, nil, false end
+    if type(entry.targetPct) == "number" and entry.targetPct < 0 then
+        local lbl = string.format("%.0f%%", entry.targetPct)
+        local eff = (type(median) == "number" and median > 0)
+            and math.max(1, math.floor(median * (1 + entry.targetPct / 100) + 0.5))
+            or nil
+        return eff, lbl, true
+    elseif type(entry.targetBuy) == "number" and entry.targetBuy > 0 then
+        return entry.targetBuy, Core.FormatGold(entry.targetBuy, true), false
+    end
+    return nil, nil, false
+end
+
+function Core.SetWatchTarget(itemID, value, kind)
     itemID = Core.ParseItemID(itemID)
     if not itemID or not AM.region or not AM.region.watchlist then
         return false, "Invalid item."
@@ -400,12 +610,21 @@ function Core.SetWatchTarget(itemID, copper)
     end
     local entry = AM.region.watchlist[itemID]
     if not entry then return false, "Could not watch item." end
-    if not copper or copper <= 0 then
+    if kind == "PCT" and type(value) == "number" and value ~= 0 then
+        local p = -math.max(1, math.min(95, math.abs(value)))
+        entry.targetPct = p
         entry.targetBuy = nil
+        AM.Notify("WATCHLIST_CHANGED", itemID)
+        return true, string.format("Deal alert set: %s <= %.0f%% below typical", entry.name or ("Item #" .. itemID), p)
+    end
+    if kind == "CLEAR" or (not value) or value <= 0 then
+        entry.targetBuy = nil
+        entry.targetPct = nil
         AM.Notify("WATCHLIST_CHANGED", itemID)
         return true, "Cleared target deal alert for " .. (entry.name or ("Item #" .. itemID))
     end
-    entry.targetBuy = math.floor(copper + 0.5)
+    entry.targetBuy = math.floor(value + 0.5)
+    entry.targetPct = nil
     AM.Notify("WATCHLIST_CHANGED", itemID)
     return true, string.format("Deal alert set: %s <= %s", entry.name or ("Item #" .. itemID), Core.FormatGold(entry.targetBuy))
 end
@@ -590,10 +809,10 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
         end
         AM.Notify("DB_READY")
     elseif event == "GET_ITEM_INFO_RECEIVED" and arg1 and AM.region then
-        -- Persist static gear metadata (name/quality/ilvl/reqLevel/icon/slot/class) so WoW cache eviction never hides items
+        -- Persist static gear metadata + requested Mob EV drops so WoW cache eviction never hides items
         if AM.db and type(AM.db.itemCache) == "table" and tonumber(arg1) then
-            local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, icon, _, classID, subClassID = Core.GetItemInfo(arg1)
-            if name and (classID == 2 or classID == 4) then
+            local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, icon, sellPrice, classID, subClassID = Core.GetItemInfo(arg1)
+            if name and (classID == 2 or classID == 4 or itemLoadRequested[arg1]) then
                 local prev = AM.db.itemCache[arg1]
                 AM.db.itemCache[arg1] = {
                     n = name,
@@ -604,6 +823,7 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
                     el = equipLoc,
                     cl = classID,
                     sc = subClassID,
+                    sp = (sellPrice ~= nil) and sellPrice or ((type(prev) == "table") and prev.sp or nil),
                     s = (type(prev) == "table") and prev.s or nil,
                 }
             end
@@ -714,15 +934,15 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
     elseif cmd == "target" or cmd == "alert" or cmd == "deal" then
         local id = Core.ParseItemID(rest)
         if not id then
-            print("|cff38bdf8[Azeroth Meteorology]|r Usage: /am target [ItemLink or ID] <price e.g. 1s 20c, 8g, or clear>")
+            print("|cff38bdf8[Azeroth Meteorology]|r Usage: /am target [ItemLink or ID] <price e.g. 1s 20c, 8g, -10%, or clear>")
         else
             -- Strip item link or leading ID to isolate price text
             local pricePart = rest:gsub("|c%x+|Hitem:[^|]+|h%[.-%]|h|r", ""):gsub("^%s*%d+%s*", "")
-            local copper = Core.ParseGoldInput(pricePart)
-            if copper == nil then
-                print("|cff38bdf8[Azeroth Meteorology]|r Could not read price. Examples: 8g, 2.5g, 1s 20c, 45s, clear")
+            local kind, val = Core.ParseDealTarget(pricePart)
+            if not kind then
+                print("|cff38bdf8[Azeroth Meteorology]|r Could not read target. Examples: 8g, 2.5g, 1s 20c, -10%, clear")
             else
-                local _, info = Core.SetWatchTarget(id, copper)
+                local _, info = Core.SetWatchTarget(id, val, kind)
                 print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(info))
             end
         end

@@ -584,6 +584,148 @@ function Scanner.StartFullScan()
     end)
 end
 
+-- =========================================================================
+-- LIVE COMMODITY STACK QUOTER (MARKET -> ESSENTIALS, 100% TAINT-FREE)
+-- Forever 1.60.1 restricts StartCommoditiesPurchase to Blizzard's own AH UI.
+-- Click 1: SendSearchQuery -> computes exact multi-tier copper cost for 1 stack.
+-- Click 2: Opens that exact item directly in Blizzard's Auction House pane.
+-- =========================================================================
+local pendingBuy = nil
+local buyTimeoutTimer = nil
+
+local function clearBuyTimeout()
+    if buyTimeoutTimer then
+        buyTimeoutTimer:Cancel()
+        buyTimeoutTimer = nil
+    end
+end
+
+function Scanner.GetPendingBuy()
+    if pendingBuy and pendingBuy.expiresAt and time() > pendingBuy.expiresAt then
+        clearBuyTimeout()
+        pendingBuy = nil
+    end
+    return pendingBuy
+end
+
+function Scanner.CancelPendingBuy()
+    clearBuyTimeout()
+    pendingBuy = nil
+    AM.Notify("ESSENTIALS_BUY_UPDATED")
+end
+
+-- Calculate exact copper cost for buying `qty` units from currently loaded commodity search results
+local function calcLoadedCommodityStackCost(itemID, qty)
+    if not C_AuctionHouse or not C_AuctionHouse.GetNumCommoditySearchResults then return nil, 0 end
+    local numRows = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
+    local avail = (C_AuctionHouse.GetCommoditySearchResultsQuantity and C_AuctionHouse.GetCommoditySearchResultsQuantity(itemID)) or 0
+    if numRows == 0 or avail < qty then return nil, avail end
+    local rem = qty
+    local total = 0
+    for i = 1, numRows do
+        local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
+        if info and info.unitPrice and info.quantity and info.quantity > 0 then
+            local take = math.min(rem, info.quantity)
+            total = total + (take * info.unitPrice)
+            rem = rem - take
+            if rem <= 0 then break end
+        end
+    end
+    if rem > 0 then return nil, avail end
+    return total, avail
+end
+
+function Scanner.StartEssentialQuote(itemID, qty, itemName)
+    itemID = tonumber(itemID)
+    qty = tonumber(qty) or 1
+    if not state.ahOpen then
+        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first to quote Essentials.")
+        return false
+    end
+    if InCombatLockdown and InCombatLockdown() then return false end
+    if not itemID or itemID <= 0 or qty <= 0 then return false end
+
+    if not (C_AuctionHouse and C_AuctionHouse.SendSearchQuery and C_AuctionHouse.MakeItemKey) then
+        if AM.Core and AM.Core.SearchAHItem and itemName then
+            AM.Core.SearchAHItem(itemName)
+        end
+        return false
+    end
+
+    if state.scanning then finishScan() end
+    clearBuyTimeout()
+
+    pendingBuy = {
+        itemID = itemID,
+        qty = qty,
+        name = itemName or ("Item #" .. itemID),
+        status = "SEARCHING",
+        unitPrice = nil,
+        totalPrice = nil,
+        avail = 0,
+        expiresAt = time() + 15,
+    }
+    AM.Notify("ESSENTIALS_BUY_UPDATED")
+
+    local itemKey = C_AuctionHouse.MakeItemKey(itemID)
+    local sorts = {
+        { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false },
+    }
+    local ok = pcall(C_AuctionHouse.SendSearchQuery, itemKey, sorts, false)
+    if not ok then
+        pendingBuy = nil
+        AM.Notify("ESSENTIALS_BUY_UPDATED")
+        if AM.Core and AM.Core.SearchAHItem and itemName then
+            AM.Core.SearchAHItem(itemName)
+        end
+        return false
+    end
+
+    buyTimeoutTimer = C_Timer.NewTimer(5.0, function()
+        buyTimeoutTimer = nil
+        if pendingBuy and pendingBuy.status == "SEARCHING" and pendingBuy.itemID == itemID then
+            print(string.format("|cff38bdf8[Azeroth Meteorology]|r Search timed out for %s — try clicking again.",
+                tostring(pendingBuy.name)))
+            pendingBuy = nil
+            AM.Notify("ESSENTIALS_BUY_UPDATED")
+        end
+    end)
+    return true
+end
+
+function Scanner.OpenEssentialInAH(itemName)
+    if not state.ahOpen then
+        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first.")
+        return false
+    end
+    if AM.Core and AM.Core.SearchAHItem and itemName then
+        local ok, msg = AM.Core.SearchAHItem(itemName)
+        if not ok and msg then
+            print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+        end
+        return ok
+    end
+    return false
+end
+
+function Scanner.ScanItemList(idList)
+    if not state.ahOpen then
+        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first to scan Essentials.")
+        return
+    end
+    if state.scanning or state.fullScanning then return end
+    if type(idList) ~= "table" or #idList == 0 then return end
+    state.queue = {}
+    for _, id in ipairs(idList) do
+        local n = tonumber(id)
+        if n and n > 0 then table.insert(state.queue, n) end
+    end
+    if #state.queue == 0 then return end
+    state.scanning = true
+    state.index = 1
+    Scanner._sendNext()
+end
+
 -- Event driver
 local evFrame = CreateFrame("Frame")
 evFrame:RegisterEvent("AUCTION_HOUSE_SHOW")
@@ -609,6 +751,11 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
 
     elseif event == "AUCTION_HOUSE_CLOSED" then
         state.ahOpen = false
+        clearBuyTimeout()
+        if pendingBuy then
+            pendingBuy = nil
+            AM.Notify("ESSENTIALS_BUY_UPDATED")
+        end
         if state.fullScanning then
             abortFullScan("AH CLOSED")
         else
@@ -617,8 +764,28 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
 
     elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
         local itemID = arg1
-        if itemID and AM.region and (AM.region.watchlist[itemID] or (state.scanning and itemID == state.currentID)) then
+        local isPendingSearch = pendingBuy and pendingBuy.status == "SEARCHING" and pendingBuy.itemID == itemID
+        if itemID and AM.region and (AM.region.watchlist[itemID] or isPendingSearch or (state.scanning and itemID == state.currentID)) then
             processCommodityResults(itemID)
+        end
+        if isPendingSearch then
+            clearBuyTimeout()
+            local totalCost, avail = calcLoadedCommodityStackCost(itemID, pendingBuy.qty or 1)
+            if not totalCost then
+                print(string.format("|cff38bdf8[Azeroth Meteorology]|r Only %d %s listed on AH right now (need %d).",
+                    avail or 0, tostring(pendingBuy.name), pendingBuy.qty or 1))
+                pendingBuy = nil
+            else
+                pendingBuy.status = "QUOTED"
+                pendingBuy.totalPrice = totalCost
+                pendingBuy.unitPrice = math.floor(totalCost / math.max(1, pendingBuy.qty or 1) + 0.5)
+                pendingBuy.avail = avail or 0
+                pendingBuy.expiresAt = time() + 60
+                print(string.format("|cff34d399[Azeroth Meteorology]|r Live quote: %s x%d = %s (%s on AH). Click Open AH to buy.",
+                    tostring(pendingBuy.name), pendingBuy.qty or 1,
+                    AM.Core.FormatGold(totalCost), AM.Core.FormatQty(avail or 0)))
+            end
+            AM.Notify("ESSENTIALS_BUY_UPDATED")
         end
         if state.scanning and itemID == state.currentID then
             advanceQueue()

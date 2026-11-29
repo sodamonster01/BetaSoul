@@ -793,14 +793,17 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
         for itemID, entry in pairs(AM.region.watchlist) do
             local sum = Stats.GetItemMarketSummary(itemID)
             local itemName = (entry and entry.name) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID)
-            if entry and entry.targetBuy and entry.targetBuy > 0 and sum and sum.min and sum.min > 0 and sum.min <= entry.targetBuy then
-                local savings = entry.targetBuy - sum.min
-                local belowPct = (savings / entry.targetBuy) * 100
+            local effTarget, tgtLabel = AM.Core.GetEffectiveWatchTarget(entry, sum and sum.median)
+            if effTarget and effTarget > 0 and sum and sum.min and sum.min > 0 and sum.min <= effTarget then
+                local savings = effTarget - sum.min
+                local belowPct = (savings / effTarget) * 100
                 table.insert(dealAlerts, {
                     id = itemID,
                     name = itemName,
                     min = sum.min,
-                    targetBuy = entry.targetBuy,
+                    targetBuy = effTarget,
+                    targetLabel = tgtLabel,
+                    targetPct = entry and entry.targetPct or nil,
                     savings = savings,
                     belowPct = belowPct,
                     qty = sum.qty or 0,
