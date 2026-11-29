@@ -269,7 +269,7 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         res.buyCode = "CAL"
         res.buyColor = { 0.58, 0.64, 0.72 }
         res.receipt = string.format(
-            "Thin data (%d/%d scans). Need %d more AH visit%s before calling the weather.",
+            "Learning (%d/%d scans) — need %d more AH visit%s before calling the market.",
             #prices, minSamples, rem, rem == 1 and "" or "s"
         )
         return res
@@ -281,9 +281,9 @@ function Stats.Analyze(samples, horizonDays, minSamples)
     local supplyTag = ""
     if sr then
         if sr <= 0.75 then
-            supplyTag = string.format(" · Supply %.2fx (thin)", sr)
+            supplyTag = string.format(" · Supply %.2fx (scarce)", sr)
         elseif sr >= 1.35 then
-            supplyTag = string.format(" · Supply %.2fx (heavy)", sr)
+            supplyTag = string.format(" · Supply %.2fx (flooded)", sr)
         else
             supplyTag = string.format(" · Supply %.2fx", sr)
         end
@@ -297,7 +297,7 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         res.verdictCode = "SELL"
         res.color = { 0.20, 0.83, 0.60 } -- EVE emerald/cyan
         res.receipt = string.format(
-            "P%d · %s%.1f%% vs %s med%s · n=%d",
+            "Rank %d/100 · %s%.1f%% vs %s typical%s · %d scans",
             pct, sign, delta, horizonLabel, supplyTag, #prices
         )
     elseif pct <= 25 or delta <= -12 then
@@ -305,7 +305,7 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         res.verdictCode = "HOLD"
         res.color = { 0.96, 0.36, 0.36 } -- muted warning red
         res.receipt = string.format(
-            "P%d · %s%.1f%% vs %s med%s · n=%d",
+            "Rank %d/100 · %s%.1f%% vs %s typical%s · %d scans",
             pct, sign, delta, horizonLabel, supplyTag, #prices
         )
     else
@@ -313,7 +313,7 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         res.verdictCode = "NEUT"
         res.color = { 0.96, 0.62, 0.04 } -- EVE amber
         res.receipt = string.format(
-            "P%d · %s%.1f%% vs %s med (inside IQR)%s · n=%d",
+            "Rank %d/100 · %s%.1f%% vs %s typical (normal range)%s · %d scans",
             pct, sign, delta, horizonLabel, supplyTag, #prices
         )
     end
@@ -719,14 +719,15 @@ function Stats.BuildAnalytics(realmLatest, lens, subFilter, sortBy, minListings,
     return out
 end
 
--- Cross-check held cross-character inventory (bags + bank) and watchlist against live AH spikes/dips
+-- Cross-check held cross-character inventory (bags + bank), target-price alerts, and watchlist against live AH spikes/dips
 function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
     local sellAlerts = {}
     local buyAlerts = {}
+    local dealAlerts = {}
     sellThresholdPct = sellThresholdPct or 15
     buyThresholdPct = buyThresholdPct or -15
     if not AM.region then
-        return { sellAlerts = sellAlerts, buyAlerts = buyAlerts, sellThreshold = sellThresholdPct, buyThreshold = buyThresholdPct }
+        return { sellAlerts = sellAlerts, buyAlerts = buyAlerts, dealAlerts = dealAlerts, sellThreshold = sellThresholdPct, buyThreshold = buyThresholdPct }
     end
 
     local ignored = (AM.settings and AM.settings.ignoredSell) or {}
@@ -787,15 +788,30 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
         return a.deltaPct > b.deltaPct
     end)
 
-    -- 2. Watchlisted items currently on sale below rolling median
+    -- 2. Watchlisted items currently on sale below rolling median + custom Target-Price Deal Hits
     if type(AM.region.watchlist) == "table" then
         for itemID, entry in pairs(AM.region.watchlist) do
             local sum = Stats.GetItemMarketSummary(itemID)
+            local itemName = (entry and entry.name) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID)
+            if entry and entry.targetBuy and entry.targetBuy > 0 and sum and sum.min and sum.min > 0 and sum.min <= entry.targetBuy then
+                local savings = entry.targetBuy - sum.min
+                local belowPct = (savings / entry.targetBuy) * 100
+                table.insert(dealAlerts, {
+                    id = itemID,
+                    name = itemName,
+                    min = sum.min,
+                    targetBuy = entry.targetBuy,
+                    savings = savings,
+                    belowPct = belowPct,
+                    qty = sum.qty or 0,
+                    listings = sum.listings or 1,
+                })
+            end
             if sum and (sum.samples or 0) >= 2 and sum.min and sum.median and sum.median > 0
                 and sum.deltaPct and sum.deltaPct <= buyThresholdPct then
                 table.insert(buyAlerts, {
                     id = itemID,
-                    name = (entry and entry.name) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID),
+                    name = itemName,
                     deltaPct = sum.deltaPct,
                     min = sum.min,
                     median = sum.median,
@@ -805,6 +821,10 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
             end
         end
     end
+    table.sort(dealAlerts, function(a, b)
+        if a.belowPct ~= b.belowPct then return a.belowPct > b.belowPct end
+        return a.min < b.min
+    end)
     table.sort(buyAlerts, function(a, b)
         if a.deltaPct ~= b.deltaPct then return a.deltaPct < b.deltaPct end
         return a.min < b.min
@@ -813,6 +833,7 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
     return {
         sellAlerts = sellAlerts,
         buyAlerts = buyAlerts,
+        dealAlerts = dealAlerts,
         sellThreshold = sellThresholdPct,
         buyThreshold = buyThresholdPct,
     }

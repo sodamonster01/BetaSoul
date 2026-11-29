@@ -211,10 +211,23 @@ local function buildMarketTab(parent)
         self:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.9)
         local w = self._weather or (AM.Stats and AM.Stats.GetActionableWeather and AM.Stats.GetActionableWeather(15, -15))
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:AddLine("Actionable Weather (Your Stock + Watchlist vs. Live AH)", 0.22, 0.74, 0.97)
+        GameTooltip:AddLine("Actionable Weather (Your Stock, Deal Alerts & Watchlist)", 0.22, 0.74, 0.97)
+        if w and w.dealAlerts and #w.dealAlerts > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("TARGET DEAL HITS (At or Below Your Price):", 1.00, 0.84, 0.00)
+            for i = 1, math.min(#w.dealAlerts, 8) do
+                local d = w.dealAlerts[i]
+                GameTooltip:AddDoubleLine(
+                    "  " .. d.name,
+                    string.format("%s  (<= %s)", AM.Core.FormatGold(d.min, true), AM.Core.FormatGold(d.targetBuy, true)),
+                    0.89, 0.91, 0.94,
+                    1.00, 0.84, 0.00
+                )
+            end
+        end
         if w and w.sellAlerts and #w.sellAlerts > 0 then
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine(string.format("OWNED SPIKES (>= +%d%% vs Median):", w.sellThreshold or 15), 0.20, 0.83, 0.60)
+            GameTooltip:AddLine(string.format("OWNED SPIKES (>= +%d%% vs Typical):", w.sellThreshold or 15), 0.20, 0.83, 0.60)
             for i = 1, math.min(#w.sellAlerts, 8) do
                 local a = w.sellAlerts[i]
                 local bonus = (a.gainAboveMed and a.gainAboveMed > 0) and (" · +" .. AM.Core.FormatGold(a.gainAboveMed, true) .. " bonus") or ""
@@ -229,11 +242,11 @@ local function buildMarketTab(parent)
                 GameTooltip:AddLine(string.format("  ...and %d more spiking item(s)", #w.sellAlerts - 8), 0.58, 0.64, 0.72)
             end
         else
-            GameTooltip:AddLine("No held bag/bank items currently spiking >= +15% vs median.", 0.58, 0.64, 0.72)
+            GameTooltip:AddLine("No held bag/bank items currently spiking >= +15% vs typical.", 0.58, 0.64, 0.72)
         end
         if w and w.buyAlerts and #w.buyAlerts > 0 then
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine(string.format("WATCHLIST ON SALE (<= %d%% vs Median):", w.buyThreshold or -15), 0.22, 0.74, 0.97)
+            GameTooltip:AddLine(string.format("WATCHLIST ON SALE (<= %d%% vs Typical):", w.buyThreshold or -15), 0.22, 0.74, 0.97)
             for i = 1, math.min(#w.buyAlerts, 8) do
                 local b = w.buyAlerts[i]
                 GameTooltip:AddDoubleLine(
@@ -247,10 +260,10 @@ local function buildMarketTab(parent)
                 GameTooltip:AddLine(string.format("  ...and %d more discounted item(s)", #w.buyAlerts - 8), 0.58, 0.64, 0.72)
             end
         else
-            GameTooltip:AddLine("No watchlisted items currently discounted <= -15% vs median.", 0.58, 0.64, 0.72)
+            GameTooltip:AddLine("No watchlisted items currently discounted <= -15% vs typical.", 0.58, 0.64, 0.72)
         end
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Left-Click: inspect top Sell Spike / Assets  ·  Right-Click: jump to top Buy Dip", 0.55, 0.65, 0.75)
+        GameTooltip:AddLine("Left-Click: inspect top Sell Spike / Assets  ·  Right-Click: jump to top Deal Hit / Buy Dip", 0.55, 0.65, 0.75)
         GameTooltip:Show()
     end)
     weatherBar:SetScript("OnLeave", function(self)
@@ -262,7 +275,11 @@ local function buildMarketTab(parent)
         local w = self._weather
         if not w then return end
         if btn == "RightButton" then
-            if w.buyAlerts and w.buyAlerts[1] then
+            if w.dealAlerts and w.dealAlerts[1] then
+                selectedKey = w.dealAlerts[1].id
+                marketLens = "BUY"
+                UI.Refresh()
+            elseif w.buyAlerts and w.buyAlerts[1] then
                 selectedKey = w.buyAlerts[1].id
                 marketLens = "BUY"
                 UI.Refresh()
@@ -277,6 +294,10 @@ local function buildMarketTab(parent)
                 else
                     UI.OpenTab("ASSETS")
                 end
+            elseif w.dealAlerts and w.dealAlerts[1] then
+                selectedKey = w.dealAlerts[1].id
+                marketLens = "BUY"
+                UI.Refresh()
             elseif w.buyAlerts and w.buyAlerts[1] then
                 selectedKey = w.buyAlerts[1].id
                 marketLens = "BUY"
@@ -446,6 +467,87 @@ local function buildMarketTab(parent)
     baroVerdict:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
     p._baroVerdict = baroVerdict
 
+    -- Compact Deal Alert popup editor for Shopping Radar
+    local alertPop = CreateFrame("Frame", nil, main, "BackdropTemplate")
+    alertPop:SetSize(268, 86)
+    alertPop:SetFrameStrata("DIALOG")
+    styleBox(alertPop, COLORS.bg, COLORS.amber)
+    alertPop:Hide()
+
+    local apTitle = alertPop:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    apTitle:SetPoint("TOPLEFT", 8, -7)
+    apTitle:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+    apTitle:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+    apTitle:SetText("SHOPPING DEAL ALERT (e.g. 1s 20c, 8g)")
+
+    local apBox = CreateFrame("EditBox", nil, alertPop, "BackdropTemplate")
+    apBox:SetHeight(22)
+    apBox:SetPoint("TOPLEFT", 8, -26)
+    apBox:SetPoint("TOPRIGHT", -8, -26)
+    apBox:SetAutoFocus(false)
+    apBox:SetFont(STANDARD_TEXT_FONT, 10, "")
+    apBox:SetTextInsets(6, 6, 0, 0)
+    apBox:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    styleBox(apBox, COLORS.panel, COLORS.border)
+    alertPop._box = apBox
+
+    local function commitAlert()
+        if selectedKey == AM.INDEX_KEY then alertPop:Hide(); return end
+        local copper = AM.Core.ParseGoldInput(apBox:GetText() or "")
+        if copper == nil then
+            print("|cff38bdf8[Azeroth Meteorology]|r Enter a price like 1s 20c, 45s, 2.5g, 8g, or clear.")
+            return
+        end
+        local _, msg = AM.Core.SetWatchTarget(selectedKey, copper)
+        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+        apBox:ClearFocus()
+        alertPop:Hide()
+    end
+    apBox:SetScript("OnEnterPressed", commitAlert)
+    apBox:SetScript("OnEscapePressed", function() apBox:ClearFocus(); alertPop:Hide() end)
+
+    local apSave = makeButton(alertPop, "Save", 58, 20, commitAlert)
+    apSave:SetPoint("BOTTOMLEFT", 8, 8)
+    apSave:SetActive(true)
+
+    local apP25 = makeButton(alertPop, "Use Bargain", 84, 20, function()
+        if selectedKey == AM.INDEX_KEY then return end
+        local an = p._lastAnalysis
+        if an and an.buyTarget and an.buyTarget > 0 then
+            AM.Core.SetWatchTarget(selectedKey, an.buyTarget)
+            alertPop:Hide()
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r No bargain target calculated yet — enter a custom price.")
+        end
+    end)
+    apP25:SetPoint("LEFT", apSave, "RIGHT", 6, 0)
+
+    local apClear = makeButton(alertPop, "Clear", 50, 20, function()
+        if selectedKey ~= AM.INDEX_KEY then AM.Core.SetWatchTarget(selectedKey, 0) end
+        alertPop:Hide()
+    end)
+    apClear:SetPoint("LEFT", apP25, "RIGHT", 6, 0)
+
+    local apClose = makeButton(alertPop, "×", 20, 20, function() alertPop:Hide() end)
+    apClose:SetPoint("TOPRIGHT", -6, -5)
+    p._alertPop = alertPop
+
+    local alertBtn = makeButton(baro, "+ Deal Alert", 104, 18, function()
+        if selectedKey == AM.INDEX_KEY then return end
+        if alertPop:IsShown() then
+            alertPop:Hide()
+            return
+        end
+        local entry = AM.region and AM.region.watchlist and AM.region.watchlist[selectedKey]
+        apBox:SetText((entry and entry.targetBuy and entry.targetBuy > 0) and AM.Core.FormatGold(entry.targetBuy) or "")
+        alertPop:ClearAllPoints()
+        alertPop:SetPoint("TOPRIGHT", p._alertBtn, "BOTTOMRIGHT", 0, -4)
+        alertPop:Show()
+        apBox:SetFocus()
+    end)
+    alertBtn:SetPoint("TOPRIGHT", baro, "TOPRIGHT", -8, -4)
+    p._alertBtn = alertBtn
+
     local baroReceipt = baro:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     baroReceipt:SetPoint("BOTTOMLEFT", 10, 5)
     baroReceipt:SetPoint("RIGHT", -10, 0)
@@ -459,10 +561,29 @@ local function buildMarketTab(parent)
     strip:SetPoint("BOTTOMLEFT", 12, 10)
     strip:SetPoint("BOTTOMRIGHT", -12, 10)
     p._cards = {}
-    local cardTitles = { "PRICE BAND (P10/50/90)", "ORDER BOOK & LIQUIDITY", "SUPPLY & VOLATILITY", "TIMING & TIDES" }
+    local cardTitles = { "TYPICAL PRICE RANGE", "MARKET DEPTH", "SUPPLY & PRICE SWING", "BEST TIME TO TRADE" }
+    local cardTips = {
+        { "Typical Price Range", "Low (P10) = cheapest 10% of scans.\nTypical = middle price (Median).\nHigh (P90) = top 10% of scans." },
+        { "Market Depth", "Mid Book = price of the middle listed unit on the AH.\nNear Floor = units priced within +5% of the cheapest listing.\nDepth = how active this item's market is." },
+        { "Supply & Price Swing", "Compares current listed quantity to typical supply.\nPrice Swing measures how wide normal prices bounce (IQR / Typical)." },
+        { "Best Time to Trade", "Peak = local 6-hour block with highest average prices (best to sell).\nDip = cheapest 6-hour block (best to buy).\nNeeds >= 2 scans in 2+ time blocks to calibrate." },
+    }
     for i = 1, 4 do
         local c = CreateFrame("Frame", nil, strip, "BackdropTemplate")
         styleBox(c, COLORS.bg, COLORS.border)
+        c:EnableMouse(true)
+        local tipInfo = cardTips[i]
+        c:SetScript("OnEnter", function(self)
+            self:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.85)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(tipInfo[1], 0.22, 0.74, 0.97)
+            GameTooltip:AddLine(tipInfo[2], 0.85, 0.90, 0.95, true)
+            GameTooltip:Show()
+        end)
+        c:SetScript("OnLeave", function(self)
+            self:SetBackdropBorderColor(COLORS.border[1], COLORS.border[2], COLORS.border[3], 1)
+            GameTooltip:Hide()
+        end)
         local ct = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         ct:SetPoint("TOPLEFT", 7, -5)
         ct:SetFont(STANDARD_TEXT_FONT, 9, "")
@@ -1369,11 +1490,12 @@ local function refreshMarket(p)
     local horizon = AM.settings.horizonDays or 14
     local minSamples = AM.settings.minSamples or 5
 
-    -- Refresh Actionable Weather strip (held spikes across characters + watchlist dips)
+    -- Refresh Actionable Weather strip (held spikes + target deal hits + watchlist dips)
     if p._weatherBar and AM.Stats and AM.Stats.GetActionableWeather then
         local w = AM.Stats.GetActionableWeather(15, -15)
         p._weatherBar._weather = w
         local sN = #w.sellAlerts
+        local dN = w.dealAlerts and #w.dealAlerts or 0
         local bN = #w.buyAlerts
         if sN > 0 then
             local parts = {}
@@ -1384,18 +1506,22 @@ local function refreshMarket(p)
             local more = (sN > 2) and string.format(" |cff64748b+%d more|r", sN - 2) or ""
             p._weatherBar._left:SetText(string.format("|cff34d399CASH OUT (%d):|r %s%s", sN, table.concat(parts, "  ·  "), more))
         else
-            p._weatherBar._left:SetText("|cff64748bWEATHER: CALM — No held stock spiking >= +15% vs median|r")
+            p._weatherBar._left:SetText("|cff64748bWEATHER: CALM — No held stock spiking >= +15% vs typical|r")
         end
-        if bN > 0 then
+        if dN > 0 then
+            local d1 = w.dealAlerts[1]
+            local moreD = (dN > 1) and string.format(" +%d", dN - 1) or ""
+            p._weatherBar._right:SetText(string.format("|cffffd700DEAL HIT (%d):|r %s |cff34d399%s|r%s", dN, d1.name, AM.Core.FormatGold(d1.min, true), moreD))
+        elseif bN > 0 then
             local b1 = w.buyAlerts[1]
             local moreB = (bN > 1) and string.format(" +%d", bN - 1) or ""
             p._weatherBar._right:SetText(string.format("|cff38bdf8ON SALE (%d):|r %s |cff38bdf8%.0f%%|r%s", bN, b1.name, b1.deltaPct, moreB))
         else
             p._weatherBar._right:SetText("|cff64748bHover for details|r")
         end
-        local bc = (sN > 0) and COLORS.emerald or ((bN > 0) and COLORS.cyan or COLORS.border)
+        local bc = (dN > 0) and COLORS.amber or ((sN > 0) and COLORS.emerald or ((bN > 0) and COLORS.cyan or COLORS.border))
         p._weatherBar._borderColor = bc
-        p._weatherBar:SetBackdropBorderColor(bc[1], bc[2], bc[3], (sN > 0 or bN > 0) and 0.75 or 1)
+        p._weatherBar:SetBackdropBorderColor(bc[1], bc[2], bc[3], (dN > 0 or sN > 0 or bN > 0) and 0.80 or 1)
     end
 
     for days, btn in pairs(p._horizonBtns) do btn:SetActive(days == horizon) end
@@ -1454,11 +1580,16 @@ local function refreshMarket(p)
         r._name:SetText(entry.name or ("Item #" .. entry.id))
         r._price:SetText(an.current and AM.Core.FormatGold(an.current, true) or "unscanned")
         local isBuyLens = (marketLens == "BUY")
-        local bc = isBuyLens and (an.buyColor or an.color) or an.color
-        local bTxt = isBuyLens and (an.buyCode or an.verdictCode) or (an.isBait and "BAIT" or an.verdictCode)
+        local hitTarget = (entry.targetBuy and entry.targetBuy > 0 and an.current and an.current > 0 and an.current <= entry.targetBuy)
+        local bc = hitTarget and COLORS.amber or (isBuyLens and (an.buyColor or an.color) or an.color)
+        local bTxt = hitTarget and "DEAL!" or (isBuyLens and (an.buyCode or an.verdictCode) or (an.isBait and "BAIT" or an.verdictCode))
         r._badge:SetTextColor(bc[1], bc[2], bc[3], 1)
         r._badge:SetText(bTxt)
-        r:SetScript("OnClick", function() selectedKey = entry.id; UI.Refresh() end)
+        r:SetScript("OnClick", function()
+            if p._alertPop then p._alertPop:Hide() end
+            selectedKey = entry.id
+            UI.Refresh()
+        end)
         r._del:SetScript("OnClick", function() AM.Core.RemoveWatchItem(entry.id) end)
         r:Show()
     end
@@ -1467,18 +1598,37 @@ local function refreshMarket(p)
     local isIndex = (selectedKey == AM.INDEX_KEY)
     local hist = AM.Core.GetHistory(selectedKey)
     local an = AM.Stats.Analyze(hist, horizon, minSamples)
+    p._lastAnalysis = an
 
     if isIndex then
         p._itemIcon:SetTexture(133784)
         p._itemTitle:SetText("Gathering Basket Index (Base 100)")
         p._itemSub:SetText(an.current and string.format("Index: %.1f  ·  %d composite points  ·  Equal-weighted watchlist", an.current, an.nTotal) or "Track items & scan AH to build your basket index")
+        if p._alertBtn then p._alertBtn:Hide() end
+        if p._alertPop then p._alertPop:Hide() end
     else
         local entry = AM.region.watchlist[selectedKey]
         p._itemIcon:SetTexture(entry and entry.icon or AM.Core.GetItemIcon(selectedKey))
         p._itemTitle:SetText(entry and entry.name or ("Item #" .. tostring(selectedKey)))
         local curStr = an.current and AM.Core.FormatGold(an.current) or "--"
         local qtyStr = an.supplyCur and (AM.Core.FormatQty(an.supplyCur) .. " listed") or "no scans yet"
-        p._itemSub:SetText(string.format("Clearing Min: %s   ·   %s   ·   ID %d", curStr, qtyStr, selectedKey))
+        p._itemSub:SetText(string.format("Cheapest AH: %s   ·   %s   ·   ID %d", curStr, qtyStr, selectedKey))
+        if p._alertBtn then
+            p._alertBtn:Show()
+            local tb = entry and entry.targetBuy
+            if tb and tb > 0 then
+                local hit = (an.current and an.current > 0 and an.current <= tb)
+                p._alertBtn._label:SetText((hit and "DEAL <= " or "Alert <= ") .. AM.Core.FormatGold(tb, true))
+                p._alertBtn:SetActive(true)
+                if hit then
+                    p._alertBtn:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+                    p._alertBtn._label:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+                end
+            else
+                p._alertBtn._label:SetText("+ Deal Alert")
+                p._alertBtn:SetActive(false)
+            end
+        end
     end
 
     if p._buyLensBtn then p._buyLensBtn:SetActive(marketLens == "BUY") end
@@ -1486,21 +1636,21 @@ local function refreshMarket(p)
     local isBuyLens = (marketLens == "BUY") and (not isIndex)
     local vColor = isBuyLens and (an.buyColor or an.color) or an.color
     local vText = isBuyLens and (an.buyVerdict or an.verdict) or an.verdict
-    local tgtSuffix = (not isIndex and an.buyTarget) and ("  ·  Target Buy (P25): " .. AM.Core.FormatGold(an.buyTarget, true)) or ""
+    local tgtSuffix = (not isIndex and an.buyTarget) and ("  ·  Bargain Target: " .. AM.Core.FormatGold(an.buyTarget, true)) or ""
     p._baroVerdict:SetTextColor(vColor[1], vColor[2], vColor[3], 1)
-    p._baroVerdict:SetText((not isBuyLens and an.isBait) and (vText .. "  |cfff59e0b[BAIT WALL DETECTED]|r") or vText)
+    p._baroVerdict:SetText((not isBuyLens and an.isBait) and (vText .. "  |cfff59e0b[BAIT LISTING DETECTED]|r") or vText)
     p._baroReceipt:SetText((an.receipt or "") .. tgtSuffix)
     p._baro:SetBackdropBorderColor(vColor[1], vColor[2], vColor[3], 0.65)
 
     if an.median then
         local fmtV = isIndex and function(v) return string.format("%.1f", v) end or function(v) return AM.Core.FormatGold(v, true) end
-        p._cards[1]._val:SetText(string.format("P10: %s\nMed: %s\nP90: %s", fmtV(an.p10), fmtV(an.median), fmtV(an.p90)))
+        p._cards[1]._val:SetText(string.format("Low:     %s\nTypical: %s\nHigh:    %s", fmtV(an.p10), fmtV(an.median), fmtV(an.p90)))
     else
         p._cards[1]._val:SetText("Awaiting scans")
     end
 
     if isIndex then
-        p._cards[2]._val:SetText("Composite CPI\nacross tracked\nitems")
+        p._cards[2]._val:SetText("Composite index\nacross tracked\nitems")
         local lp = AM.region.macroPulses and AM.region.macroPulses[#AM.region.macroPulses]
         if lp then
             p._cards[3]._val:SetText(string.format("Realm AH:\n%s listings\n%s items", AM.Core.FormatQty(lp.auctions), AM.Core.FormatQty(lp.items)))
@@ -1508,13 +1658,13 @@ local function refreshMarket(p)
             p._cards[3]._val:SetText("Run FULL AH\nfor realm-wide\nvolume pulse")
         end
     elseif an.latest then
-        p._cards[2]._val:SetText(string.format("Book P50: %s\n+5%% wall: %s\nLiq: %s",
+        p._cards[2]._val:SetText(string.format("Mid Book: %s\nNear Floor: %s\nDepth: %s",
             AM.Core.FormatGold(an.latest.med or an.latest.min, true),
             AM.Core.FormatQty(an.latest.top5Qty or 0),
             an.liquidity or "THIN"))
-        local sr = an.supplyRatio and string.format("%.2fx med", an.supplyRatio) or "--"
-        local vol = an.volPct and string.format("Vol: %.0f%% IQR", an.volPct) or "Vol: --"
-        p._cards[3]._val:SetText(string.format("Now: %s\n%s\n%s", AM.Core.FormatQty(an.supplyCur), sr, vol))
+        local sr = an.supplyRatio and string.format("%.2fx typical", an.supplyRatio) or "--"
+        local vol = an.volPct and string.format("Swing: %.0f%%", an.volPct) or "Swing: --"
+        p._cards[3]._val:SetText(string.format("Listed: %s\n%s\n%s", AM.Core.FormatQty(an.supplyCur), sr, vol))
     else
         p._cards[2]._val:SetText("Awaiting scans")
         p._cards[3]._val:SetText("Awaiting scans")

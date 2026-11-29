@@ -187,11 +187,13 @@ function Chart.Create(parent)
 
             local n = #pts
             local prevX, prevT, prevW = nil, nil, nil
+            local hoverPts = {}
             for i = 1, n do
                 local pt = pts[i]
                 local x = (n == 1) and (plotX0 + plotW * 0.5) or (plotX0 + ((i - 1) / (n - 1)) * plotW)
                 local yt = mapNW(pt.total)
                 local yw = mapNW(pt.wallet)
+                hoverPts[i] = { x = x, y = yt, kind = "NETWORTH", point = pt }
                 local d = dotPool:Acquire()
                 d:ClearAllPoints()
                 d:SetColorTexture(0.20, 0.83, 0.60, 1)
@@ -211,12 +213,29 @@ function Chart.Create(parent)
                 end
                 prevX, prevT, prevW = x, yt, yw
             end
+            f._points = hoverPts
+
+            -- Deduplicated X-axis date labels
+            local xIds = (n == 1) and { 1 } or ((n == 2) and { 1, 2 } or { 1, math.floor((n + 1) / 2), n })
+            local seenDates = {}
+            for _, idx in ipairs(xIds) do
+                local hp = hoverPts[idx]
+                local dTxt = AM.Core.FormatDateAxis(hp.point.t)
+                if dTxt ~= "" and not seenDates[dTxt] then
+                    seenDates[dTxt] = true
+                    local xl = labelPool:Acquire()
+                    xl:ClearAllPoints()
+                    xl:SetPoint("TOP", f, "BOTTOMLEFT", hp.x, PAD_BOTTOM - 5)
+                    xl:SetTextColor(0.50, 0.60, 0.70, 1)
+                    xl:SetText(dTxt)
+                end
+            end
 
             local leg = labelPool:Acquire()
             leg:ClearAllPoints()
             leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
             leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
-            leg:SetText("|cff34d399— Total Net Worth|r   |cff38bdf8— Wallet Gold (All Chars)|r")
+            leg:SetText("|cff34d399— Total Net Worth|r   |cff38bdf8— Wallet Gold (All Chars)|r   |cff64748b(hover for daily breakdown)|r")
             return
         end
 
@@ -266,6 +285,7 @@ function Chart.Create(parent)
             local n = #buckets
             local barW = math.max(4, math.min(18, (plotW / math.max(1, n)) * 0.42))
             local prevX, prevY = nil, nil
+            local hoverPts = {}
             for i = 1, n do
                 local b = buckets[i]
                 local x = (n == 1) and (plotX0 + plotW * 0.5) or (plotX0 + ((i - 1) / (n - 1)) * plotW)
@@ -286,6 +306,12 @@ function Chart.Create(parent)
                     bar:SetSize(barW, bh)
                 end
                 local cy = mapCF(b.cumNet)
+                hoverPts[i] = { x = x, y = cy, kind = "CASHFLOW", bucket = b }
+                local d = dotPool:Acquire()
+                d:ClearAllPoints()
+                d:SetColorTexture(0.22, 0.74, 0.97, 1)
+                d:SetSize(4, 4)
+                d:SetPoint("CENTER", f, "BOTTOMLEFT", x, cy)
                 if prevX then
                     local seg = linePool:Acquire()
                     seg:SetThickness(2)
@@ -295,12 +321,29 @@ function Chart.Create(parent)
                 end
                 prevX, prevY = x, cy
             end
+            f._points = hoverPts
+
+            -- Deduplicated X-axis date labels
+            local xIds = (n == 1) and { 1 } or ((n == 2) and { 1, 2 } or { 1, math.floor((n + 1) / 2), n })
+            local seenDates = {}
+            for _, idx in ipairs(xIds) do
+                local hp = hoverPts[idx]
+                local dTxt = AM.Core.FormatDateAxis(hp.bucket.t)
+                if dTxt ~= "" and not seenDates[dTxt] then
+                    seenDates[dTxt] = true
+                    local xl = labelPool:Acquire()
+                    xl:ClearAllPoints()
+                    xl:SetPoint("TOP", f, "BOTTOMLEFT", hp.x, PAD_BOTTOM - 5)
+                    xl:SetTextColor(0.50, 0.60, 0.70, 1)
+                    xl:SetText(dTxt)
+                end
+            end
 
             local leg = labelPool:Acquire()
             leg:ClearAllPoints()
             leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
             leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
-            leg:SetText("|cff34d399[+] Sales Inflow|r   |cfff87171[-] AH Spent|r   |cff38bdf8— Cumulative Net|r")
+            leg:SetText("|cff34d399[+] Sales Inflow|r   |cfff87171[-] AH Spent|r   |cff38bdf8— Cumulative Net|r   |cff64748b(hover for daily totals)|r")
             return
         end
 
@@ -481,15 +524,23 @@ function Chart.Create(parent)
         end
         f._points = pts
 
-        -- 6. X-axis date labels (start, mid, end)
+        -- 6. X-axis date labels (deduplicated; uses HH:MM if all scans are on the same day)
         local xIndices = (n == 1) and { 1 } or ((n == 2) and { 1, 2 } or { 1, math.floor((n + 1) / 2), n })
+        local firstDay = AM.Core.FormatDateAxis(pts[1].sample.t)
+        local lastDay = AM.Core.FormatDateAxis(pts[n].sample.t)
+        local sameDay = (n > 1 and firstDay == lastDay)
+        local seenLabels = {}
         for _, idx in ipairs(xIndices) do
             local p = pts[idx]
-            local xl = labelPool:Acquire()
-            xl:ClearAllPoints()
-            xl:SetPoint("TOP", f, "BOTTOMLEFT", p.x, PAD_BOTTOM - 5)
-            xl:SetTextColor(0.50, 0.60, 0.70, 1)
-            xl:SetText(AM.Core.FormatDateAxis(p.sample.t))
+            local lblTxt = sameDay and date("%H:%M", p.sample.t) or AM.Core.FormatDateAxis(p.sample.t)
+            if lblTxt ~= "" and not seenLabels[lblTxt] then
+                seenLabels[lblTxt] = true
+                local xl = labelPool:Acquire()
+                xl:ClearAllPoints()
+                xl:SetPoint("TOP", f, "BOTTOMLEFT", p.x, PAD_BOTTOM - 5)
+                xl:SetTextColor(0.50, 0.60, 0.70, 1)
+                xl:SetText(lblTxt)
+            end
         end
 
         -- Chart legend in top-left
@@ -497,10 +548,10 @@ function Chart.Create(parent)
         leg:ClearAllPoints()
         leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
         leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
-        leg:SetText("|cff38bdf8— Clearing Min|r   |cfff59e0b— Median|r   |cff64a8cc■ P10–P90 / IQR Band|r")
+        leg:SetText("|cff38bdf8— Cheapest AH|r   |cfff59e0b— Typical|r   |cff64a8cc■ Normal Range|r")
     end
 
-    -- Hover crosshair snapping to nearest snapshot
+    -- Hover crosshair snapping to nearest point (Price / Cashflow / Net Worth)
     f:SetScript("OnUpdate", function(self)
         if not self:IsMouseOver() or #self._points == 0 then
             if crossV:IsShown() then
@@ -523,7 +574,7 @@ function Chart.Create(parent)
                 best = p
             end
         end
-        if not best or bestDist > 40 then
+        if not best or bestDist > 48 then
             crossV:Hide()
             crossDot:Hide()
             tip:Hide()
@@ -539,22 +590,45 @@ function Chart.Create(parent)
         crossDot:SetPoint("CENTER", self, "BOTTOMLEFT", best.x, best.y)
         crossDot:Show()
 
-        local s = best.sample
-        local med = self._analysis and self._analysis.median
-        local deltaStr = ""
-        if med and med > 0 then
-            local d = ((s.min - med) / med) * 100
-            deltaStr = string.format(" (%s%.1f%% vs med)", d >= 0 and "+" or "", d)
-        end
-        local lines = {
-            "|cfff59e0b" .. AM.Core.FormatTimeShort(s.t) .. "|r",
-            (self._isIndex and ("Index: |cff38bdf8" .. string.format("%.1f", s.min) .. "|r" .. deltaStr) or ("Min:  |cff38bdf8" .. AM.Core.FormatGold(s.min) .. "|r" .. deltaStr)),
-        }
-        if not self._isIndex then
-            if s.med and s.med ~= s.min then
-                table.insert(lines, "Book P50: " .. AM.Core.FormatGold(s.med))
+        local lines
+        if best.kind == "NETWORTH" then
+            local pt = best.point
+            lines = {
+                "|cfff59e0b" .. AM.Core.FormatDateAxis(pt.t) .. "|r",
+                "Total:  |cff34d399" .. AM.Core.FormatGold(pt.total) .. "|r",
+                "Wallet: |cff38bdf8" .. AM.Core.FormatGold(pt.wallet) .. "|r",
+                "Assets: " .. AM.Core.FormatGold(pt.assets),
+                "Orders: " .. AM.Core.FormatGold(pt.orders),
+            }
+        elseif best.kind == "CASHFLOW" then
+            local b = best.bucket
+            local ns = (b.net or 0) >= 0 and "+" or ""
+            local cs = (b.cumNet or 0) >= 0 and "+" or ""
+            lines = {
+                "|cfff59e0b" .. AM.Core.FormatDateAxis(b.t) .. "|r",
+                "Sales:   |cff34d399+" .. AM.Core.FormatGold(b.inflow) .. "|r",
+                "Spent:   |cfff87171-" .. AM.Core.FormatGold(b.outflow) .. "|r",
+                "Day Net: " .. ns .. AM.Core.FormatGold(b.net),
+                "Cum Net: |cff38bdf8" .. cs .. AM.Core.FormatGold(b.cumNet) .. "|r",
+            }
+        else
+            local s = best.sample
+            local med = self._analysis and self._analysis.median
+            local deltaStr = ""
+            if med and med > 0 then
+                local d = ((s.min - med) / med) * 100
+                deltaStr = string.format(" (%s%.1f%% vs typical)", d >= 0 and "+" or "", d)
             end
-            table.insert(lines, "Supply: " .. AM.Core.FormatQty(s.qty) .. (s.top5Qty and (" (+" .. AM.Core.FormatQty(s.top5Qty) .. " @+5%)") or ""))
+            lines = {
+                "|cfff59e0b" .. AM.Core.FormatTimeShort(s.t) .. "|r",
+                (self._isIndex and ("Index: |cff38bdf8" .. string.format("%.1f", s.min) .. "|r" .. deltaStr) or ("Cheapest: |cff38bdf8" .. AM.Core.FormatGold(s.min) .. "|r" .. deltaStr)),
+            }
+            if not self._isIndex then
+                if s.med and s.med ~= s.min then
+                    table.insert(lines, "Mid Book: " .. AM.Core.FormatGold(s.med))
+                end
+                table.insert(lines, "Listed: " .. AM.Core.FormatQty(s.qty) .. (s.top5Qty and (" (" .. AM.Core.FormatQty(s.top5Qty) .. " near floor)") or ""))
+            end
         end
         tipText:SetText(table.concat(lines, "\n"))
         local tw = math.max(140, tipText:GetStringWidth() + 16)

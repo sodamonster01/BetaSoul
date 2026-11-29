@@ -88,10 +88,21 @@ local function appendMarketLines(tooltip, itemID)
             dStr = string.format("(%d scans)", sum.samples)
         end
         tooltip:AddDoubleLine(
-            "  Rolling Med: " .. AM.Core.FormatGoldColored(sum.median),
+            "  Typical Price: " .. AM.Core.FormatGoldColored(sum.median),
             dStr,
             0.75, 0.82, 0.90,
             dR, dG, dB
+        )
+    end
+
+    local wlEntry = AM.region and AM.region.watchlist and AM.region.watchlist[itemID]
+    if wlEntry and wlEntry.targetBuy and wlEntry.targetBuy > 0 then
+        local isHit = (sum.min and sum.min > 0 and sum.min <= wlEntry.targetBuy)
+        tooltip:AddDoubleLine(
+            "  Deal Alert: <= " .. AM.Core.FormatGoldColored(wlEntry.targetBuy),
+            isHit and "DEAL HIT!" or "Watching",
+            0.75, 0.82, 0.90,
+            isHit and 0.20 or 0.58, isHit and 0.83 or 0.64, isHit and 0.60 or 0.72
         )
     end
 

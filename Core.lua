@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "1.5.3"
+AM.VERSION = "1.6.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -365,6 +365,51 @@ function Core.RemoveWatchItem(itemID)
     return true
 end
 
+-- Parse human-friendly gold/silver/copper input ("8g", "2.5g", "1g 20s", "1s 20c", "45s", "clear") -> copper or 0
+function Core.ParseGoldInput(text)
+    if type(text) == "number" then
+        return math.max(0, math.floor(text + 0.5))
+    end
+    if type(text) ~= "string" then return nil end
+    local s = text:lower():match("^%s*(.-)%s*$")
+    if s == "" or s == "0" or s == "clear" or s == "off" or s == "none" then
+        return 0
+    end
+    local g = tonumber(s:match("(%d+%.?%d*)%s*g"))
+    local sv = tonumber(s:match("(%d+%.?%d*)%s*s"))
+    local c = tonumber(s:match("(%d+%.?%d*)%s*c"))
+    if g or sv or c then
+        local total = math.floor(((g or 0) * 10000) + ((sv or 0) * 100) + (c or 0) + 0.5)
+        return total > 0 and total or 0
+    end
+    -- Bare number interpreted as gold (e.g. "2.5" -> 2g 50s)
+    local bare = tonumber(s)
+    if bare and bare >= 0 then
+        return math.floor(bare * 10000 + 0.5)
+    end
+    return nil
+end
+
+function Core.SetWatchTarget(itemID, copper)
+    itemID = Core.ParseItemID(itemID)
+    if not itemID or not AM.region or not AM.region.watchlist then
+        return false, "Invalid item."
+    end
+    if not AM.region.watchlist[itemID] then
+        Core.AddWatchItem(itemID)
+    end
+    local entry = AM.region.watchlist[itemID]
+    if not entry then return false, "Could not watch item." end
+    if not copper or copper <= 0 then
+        entry.targetBuy = nil
+        AM.Notify("WATCHLIST_CHANGED", itemID)
+        return true, "Cleared target deal alert for " .. (entry.name or ("Item #" .. itemID))
+    end
+    entry.targetBuy = math.floor(copper + 0.5)
+    AM.Notify("WATCHLIST_CHANGED", itemID)
+    return true, string.format("Deal alert set: %s <= %s", entry.name or ("Item #" .. itemID), Core.FormatGold(entry.targetBuy))
+end
+
 function Core.RefreshItemMeta(itemID)
     local entry = AM.region and AM.region.watchlist[itemID]
     if not entry then return end
@@ -666,6 +711,21 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         elseif AM.UI and AM.UI.OpenTab then
             AM.UI.OpenTab("KEEPERS")
         end
+    elseif cmd == "target" or cmd == "alert" or cmd == "deal" then
+        local id = Core.ParseItemID(rest)
+        if not id then
+            print("|cff38bdf8[Azeroth Meteorology]|r Usage: /am target [ItemLink or ID] <price e.g. 1s 20c, 8g, or clear>")
+        else
+            -- Strip item link or leading ID to isolate price text
+            local pricePart = rest:gsub("|c%x+|Hitem:[^|]+|h%[.-%]|h|r", ""):gsub("^%s*%d+%s*", "")
+            local copper = Core.ParseGoldInput(pricePart)
+            if copper == nil then
+                print("|cff38bdf8[Azeroth Meteorology]|r Could not read price. Examples: 8g, 2.5g, 1s 20c, 45s, clear")
+            else
+                local _, info = Core.SetWatchTarget(id, copper)
+                print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(info))
+            end
+        end
     elseif cmd == "minimap" then
         AM.settings.showMinimap = not AM.settings.showMinimap
         print("|cff38bdf8[Azeroth Meteorology]|r Minimap button " .. (AM.settings.showMinimap and "SHOWN" or "HIDDEN"))
@@ -680,6 +740,7 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         print("  /am minimap — toggle minimap ring button")
         print("  /am tooltips — toggle hover market tooltips")
         print("  /am add <itemID or Shift-Click link> — track item")
+        print("  /am target <link/ID> <price|clear> — set shopping deal alert (e.g. 1s 20c, 8g)")
         print("  /am remove <itemID or link> — stop tracking")
         print("  /am scan — scan tracked items (at Auction House)")
     else
