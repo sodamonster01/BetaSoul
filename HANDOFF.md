@@ -1,4 +1,4 @@
-# Azeroth Meteorology — HANDOFF (v2.0.0)
+# Azeroth Meteorology — HANDOFF (v2.1.0)
 
 **Target Client:** World of Warcraft: Forever (`1.60.1`, `## Interface: 16001`)  
 **Live Workspace Path:** `World of Warcraft/_forever_/Interface/AddOns/AzerothMeteorology/`  
@@ -111,6 +111,10 @@
   - **Modular Split:** Split the `3,984`-line `UI.lua` monolith into 5 clean modules (`UI.lua` core shell + `UI_Market.lua`, `UI_Trade.lua`, `UI_Empire.lua`, `UI_Gear.lua`) and extracted World Map node pins out of `MobLoot.lua` into standalone `NodeMap.lua` (16 total modules, `0` validation errors).
   - **Window Size Presets + Drag Resize:** Added header **`STD | WIDE | MAX`** toggle button next to `TIPS: ON` (`STD` `880×550`, `WIDE` `1120×690`, `MAX` up to `1480×900` / `90%×86%` screen centered; right-click snaps to `STD`) while keeping the bottom-right `◢` drag-resize handle (`800×500`–`1600×960`, `CUSTOM` mode). Persisted across reloads and made all 8 tabs responsive (dynamic sidebar widths on `MARKET` & `GEAR`, dynamic full-width rows on `ASSETS` & `ORDERS`, proportional chart heights on `LEDGER` & `ASSETS`).
   - **FPS & GC Hardening:** Converted `Chart.lua` crosshair `OnUpdate` to attach only during active hover (`OnEnter` -> `OnLeave`/`OnHide`) with `_lastHoverBest` short-circuit (zero idle `OnUpdate` scripts across the entire addon); added epoch-invalidated hot-path caches in `Stats.lua` (`medCache`, `velCache`, `deCache`) to stop repeated sort/array allocations on tooltip mouseovers; added `0.05s` debounced `UI.RequestRefresh()` event coalescing in `UI.lua`.
+- **v2.1.0 (Personal Buy/Sell Averages & `LEDGER -> MY TRADES`):**
+  - `Ledger.lua`: Added compact `AM.region.saleStats` running accumulator (~80B per unique sold item, auto-backfilled retroactively from `AM.region.ledger.txs` on `DB_READY` using deposit-excluded net sale proceeds) + `Ledger.GetSaleStats` + `Ledger.GetAllPersonalTrades(horizonDays, charFilter, sortBy)`.
+  - `Tooltips.lua`: Upgraded `You Paid:` into **`Your Buy Avg: <avg> (xN · hold M @ openAvg)`** vs live AH floor, and added **`Your Sell Avg: <avgNet> (xN net)`** with live per-unit flip spread (`+/-XXc/ea (+/-YY%)`) when an item has both buy and sell history.
+  - `UI_Empire.lua`: Added **`MY TRADES`** sub-view inside `LEDGER` (`AUCTIONS | MY TRADES | MOB EV | FARM & NODES`) with `PROFIT | SPREAD | VOL` sorting, `24H | 7D | 30D | ALL` & `ALL CHARS` filters, 4 Flip War Machine KPIs (`ITEMS TRADED`, `TWO-WAY FLIP NET`, `AVG FLIP MARGIN`, `TOP FLIP ITEM`), full-width Buy Avg vs. Sell Avg vs. Spread rows, hover tooltips, and click-to-jump to `MARKET`.
 
 ---
 

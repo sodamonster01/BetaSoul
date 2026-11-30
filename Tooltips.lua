@@ -30,8 +30,9 @@ local function appendMarketLines(tooltip, itemID)
     local sum = AM.Stats.GetItemMarketSummary(itemID)
     local itemName = AM.Core.GetItemInfo(itemID)
     local basis = (AM.Ledger and AM.Ledger.GetPurchaseBasis) and AM.Ledger.GetPurchaseBasis(itemID, itemName) or nil
+    local sale = (AM.Ledger and AM.Ledger.GetSaleStats) and AM.Ledger.GetSaleStats(itemID, itemName) or nil
     local de = (AM.Stats and AM.Stats.GetDisenchantValue) and AM.Stats.GetDisenchantValue(itemID) or nil
-    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not de) then return end
+    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not sale) and (not de) then return end
     sum = sum or {}
 
     tooltip:AddLine(" ")
@@ -161,22 +162,67 @@ local function appendMarketLines(tooltip, itemID)
         end
     end
 
-    -- Permanent "You Paid:" cost basis + live gain/regret vs current AH floor
-    if basis and basis.lastUnit and basis.lastUnit > 0 then
-        local paidStr = AM.Core.FormatGoldColored(basis.lastUnit)
-        if sum.min and sum.min > 0 then
-            local diff = sum.min - basis.lastUnit
-            local pct = (diff / basis.lastUnit) * 100
-            local sign = diff >= 0 and "+" or ""
-            local pR, pG, pB = (diff >= 0) and 0.20 or 0.96, (diff >= 0) and 0.83 or 0.36, (diff >= 0) and 0.60 or 0.36
+    -- Personal Buy Avg (with open flip-lot holding) & Sell Avg (net after 5% cut + flip spread)
+    local myAvgBuy = nil
+    if basis then
+        local avgBuy = (basis.avgUnit and basis.avgUnit > 0) and basis.avgUnit or basis.lastUnit
+        if avgBuy and avgBuy > 0 then
+            myAvgBuy = avgBuy
+            local totQ = tonumber(basis.totalQty) or 1
+            local openQ = tonumber(basis.openQty) or 0
+            local openC = tonumber(basis.openCost) or 0
+            local refBuy = avgBuy
+            local leftLbl
+            if totQ > 1 then
+                if openQ > 0 and openC > 0 and openQ ~= totQ then
+                    local openAvg = math.floor((openC / openQ) + 0.5)
+                    refBuy = openAvg
+                    leftLbl = string.format("  Your Buy Avg: %s (x%d · hold %d @ %s)",
+                        AM.Core.FormatGoldColored(avgBuy), totQ, openQ, AM.Core.FormatGold(openAvg, true))
+                else
+                    leftLbl = string.format("  Your Buy Avg: %s (x%d)", AM.Core.FormatGoldColored(avgBuy), totQ)
+                end
+            else
+                leftLbl = "  You Paid: " .. AM.Core.FormatGoldColored(avgBuy)
+            end
+            if sum.min and sum.min > 0 then
+                local diff = sum.min - refBuy
+                local pct = (diff / refBuy) * 100
+                local sign = diff >= 0 and "+" or ""
+                local pR, pG, pB = (diff >= 0) and 0.20 or 0.96, (diff >= 0) and 0.83 or 0.36, (diff >= 0) and 0.60 or 0.36
+                tooltip:AddDoubleLine(
+                    leftLbl,
+                    string.format("%s%s (%+.0f%% vs AH)", sign, AM.Core.FormatGold(diff, true), pct),
+                    0.75, 0.82, 0.90,
+                    pR, pG, pB
+                )
+            else
+                tooltip:AddLine(leftLbl, 0.75, 0.82, 0.90)
+            end
+        end
+    end
+
+    if sale and sale.avgNet and sale.avgNet > 0 then
+        local sQty = tonumber(sale.totalQty) or 1
+        local leftSale = string.format("  Your Sell Avg: %s (x%d net)", AM.Core.FormatGoldColored(sale.avgNet), sQty)
+        if myAvgBuy and myAvgBuy > 0 then
+            local spread = sale.avgNet - myAvgBuy
+            local spPct = (spread / myAvgBuy) * 100
+            local sign = spread >= 0 and "+" or ""
+            local sR, sG, sB = (spread >= 0) and 0.20 or 0.96, (spread >= 0) and 0.83 or 0.36, (spread >= 0) and 0.60 or 0.36
             tooltip:AddDoubleLine(
-                "  You Paid: " .. paidStr,
-                string.format("%s%s (%+.0f%%)", sign, AM.Core.FormatGold(diff, true), pct),
+                leftSale,
+                string.format("%s%s/ea (%+.0f%%)", sign, AM.Core.FormatGold(spread, true), spPct),
                 0.75, 0.82, 0.90,
-                pR, pG, pB
+                sR, sG, sB
             )
         else
-            tooltip:AddLine("  You Paid: " .. paidStr, 0.75, 0.82, 0.90)
+            tooltip:AddDoubleLine(
+                leftSale,
+                "+" .. AM.Core.FormatGold(sale.totalNet or sale.avgNet, true) .. " total",
+                0.75, 0.82, 0.90,
+                0.22, 0.74, 0.97
+            )
         end
     end
 

@@ -177,6 +177,7 @@ function Ledger.RecordMailIndex(i, passCounts)
     if kind == "SALE" and itemName then
         ledger.expired[tostring(itemName):lower()] = nil
         costBasis, realizedProfit, realizedPct, flipQty = Ledger.ConsumePurchaseBasis(nil, itemName, qty, net)
+        Ledger.RecordSaleStats(nil, itemName, qty, gross, net, cut, dep, now)
     elseif kind == "BUY" and gross > 0 then
         Ledger.RecordPurchaseBasis(buyItemID, itemName, qty, gross, now)
     end
@@ -300,6 +301,226 @@ function Ledger.GetPurchaseBasis(itemID, itemName)
         return AM.region.purchaseBasis[itemName:lower()]
     end
     return nil
+end
+
+-- Compute honest net proceeds of a SALE excluding any refunded listing deposit
+local function computeTrueSaleNet(gross, net, cut, deposit)
+    gross = tonumber(gross) or 0
+    net = tonumber(net) or 0
+    cut = tonumber(cut) or 0
+    deposit = tonumber(deposit) or 0
+    if gross > 0 and cut > 0 then
+        return math.max(0, gross - cut)
+    elseif deposit > 0 and net > deposit then
+        return net - deposit
+    elseif net > 0 then
+        return net
+    end
+    return gross
+end
+
+-- Record compact running personal SALE summary (~80 bytes per unique sold item)
+function Ledger.RecordSaleStats(itemID, itemName, qty, gross, net, cut, deposit, ts)
+    if not AM.region then return end
+    local trueNet = computeTrueSaleNet(gross, net, cut, deposit)
+    if trueNet <= 0 then return end
+    if type(AM.region.saleStats) ~= "table" then AM.region.saleStats = {} end
+    qty = math.max(1, tonumber(qty) or 1)
+    local grossVal = math.max(tonumber(gross) or 0, trueNet)
+    local unitNet = math.floor((trueNet / qty) + 0.5)
+    local numID = tonumber(itemID)
+    if numID and numID <= 0 then numID = nil end
+    local nameKey = (type(itemName) == "string" and itemName ~= "") and itemName:lower() or nil
+
+    local function upsert(key)
+        if not key then return end
+        local rec = AM.region.saleStats[key]
+        if type(rec) ~= "table" then
+            rec = {
+                totalQty = qty,
+                totalGross = grossVal,
+                totalNet = trueNet,
+                avgGross = math.floor((grossVal / qty) + 0.5),
+                avgNet = unitNet,
+                lastNet = unitNet,
+                lastT = ts or time(),
+                name = itemName,
+            }
+            AM.region.saleStats[key] = rec
+        else
+            rec.totalQty = (rec.totalQty or 0) + qty
+            rec.totalGross = (rec.totalGross or 0) + grossVal
+            rec.totalNet = (rec.totalNet or 0) + trueNet
+            rec.avgGross = math.floor((rec.totalGross / math.max(1, rec.totalQty)) + 0.5)
+            rec.avgNet = math.floor((rec.totalNet / math.max(1, rec.totalQty)) + 0.5)
+            rec.lastNet = unitNet
+            rec.lastT = math.max(rec.lastT or 0, ts or time())
+            if itemName and itemName ~= "" then rec.name = itemName end
+        end
+        if numID then rec.id = numID end
+        if nameKey then rec.nameKey = nameKey end
+    end
+    if numID then upsert(numID) end
+    if nameKey then upsert(nameKey) end
+end
+
+function Ledger.GetSaleStats(itemID, itemName)
+    if not AM.region or type(AM.region.saleStats) ~= "table" then return nil end
+    if tonumber(itemID) and AM.region.saleStats[tonumber(itemID)] then
+        return AM.region.saleStats[tonumber(itemID)]
+    end
+    if type(itemName) == "string" and itemName ~= "" then
+        return AM.region.saleStats[itemName:lower()]
+    end
+    return nil
+end
+
+-- Resolve an item's cached ID & icon by lowercase name for LEDGER -> MY TRADES rows
+local function resolveItemMetaByName(name)
+    if type(name) ~= "string" or name == "" then return nil, 134400 end
+    local lower = name:lower()
+    if AM.region and AM.region.purchaseBasis and AM.region.purchaseBasis[lower] and AM.region.purchaseBasis[lower].id then
+        local id = AM.region.purchaseBasis[lower].id
+        return id, (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(id)) or 134400
+    end
+    if AM.region and AM.region.watchlist then
+        for id, w in pairs(AM.region.watchlist) do
+            if w and w.name and w.name:lower() == lower then
+                return id, w.icon or (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(id)) or 134400
+            end
+        end
+    end
+    if AM.db and AM.db.itemCache then
+        for id, c in pairs(AM.db.itemCache) do
+            if type(c) == "table" and c.n and c.n:lower() == lower then
+                return tonumber(id), c.ic or (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(id)) or 134400
+            end
+        end
+    end
+    return nil, 134400
+end
+
+-- Aggregate personal BUY & SELL stats per unique item within horizon/char filter for LEDGER -> MY TRADES
+function Ledger.GetAllPersonalTrades(horizonDays, charFilter, sortBy)
+    local out = {
+        items = {},
+        uniqueCount = 0,
+        twoWayCount = 0,
+        totalRealizedFlip = 0,
+        totalFlipCost = 0,
+        avgFlipMarginPct = nil,
+        bestItem = nil,
+    }
+    if not AM.region or not AM.region.ledger or type(AM.region.ledger.txs) ~= "table" then
+        return out
+    end
+
+    local cutoff = (horizonDays and horizonDays > 0) and (time() - horizonDays * 86400) or 0
+    local byKey = {}
+
+    for _, tx in ipairs(AM.region.ledger.txs) do
+        if tx and (tx.t or 0) >= cutoff and (not charFilter or charFilter == "ALL" or tx.char == charFilter) then
+            local name = tx.item or "Unknown Item"
+            local key = name:lower()
+            local r = byKey[key]
+            if not r then
+                local resolvedID = tonumber(tx.itemID)
+                local icon = resolvedID and (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(resolvedID)) or nil
+                r = {
+                    key = key,
+                    name = name,
+                    itemID = resolvedID,
+                    icon = icon,
+                    buyQty = 0,
+                    buyTotal = 0,
+                    sellQty = 0,
+                    sellNetTotal = 0,
+                    sellGrossTotal = 0,
+                    realizedProfit = 0,
+                    realizedCost = 0,
+                    realizedQty = 0,
+                    lastT = 0,
+                }
+                byKey[key] = r
+            end
+            if not r.itemID and tonumber(tx.itemID) then
+                r.itemID = tonumber(tx.itemID)
+            end
+            if (tx.t or 0) > r.lastT then r.lastT = tx.t or 0 end
+            local q = math.max(1, tonumber(tx.qty) or 1)
+            if tx.kind == "BUY" then
+                r.buyQty = r.buyQty + q
+                r.buyTotal = r.buyTotal + (tonumber(tx.gross) or 0)
+            elseif tx.kind == "SALE" then
+                local trueNet = computeTrueSaleNet(tx.gross, tx.net, tx.cut, tx.deposit)
+                r.sellQty = r.sellQty + q
+                r.sellNetTotal = r.sellNetTotal + trueNet
+                r.sellGrossTotal = r.sellGrossTotal + math.max(tonumber(tx.gross) or 0, trueNet)
+                if tx.realizedProfit ~= nil and (tx.costBasis or 0) > 0 then
+                    r.realizedProfit = r.realizedProfit + tx.realizedProfit
+                    r.realizedCost = r.realizedCost + tx.costBasis
+                    r.realizedQty = r.realizedQty + (tx.flipQty or q)
+                end
+            end
+        end
+    end
+
+    for _, r in pairs(byKey) do
+        if not r.itemID or not r.icon then
+            local rid, ric = resolveItemMetaByName(r.name)
+            r.itemID = r.itemID or rid
+            r.icon = r.icon or ric
+        end
+        r.avgBuy = (r.buyQty > 0) and math.floor((r.buyTotal / r.buyQty) + 0.5) or nil
+        r.avgSellNet = (r.sellQty > 0) and math.floor((r.sellNetTotal / r.sellQty) + 0.5) or nil
+        r.avgSellGross = (r.sellQty > 0) and math.floor((r.sellGrossTotal / r.sellQty) + 0.5) or nil
+        r.totalVol = r.buyQty + r.sellQty
+        r.cashflowNet = r.sellNetTotal - r.buyTotal
+
+        local pb = Ledger.GetPurchaseBasis(r.itemID, r.name)
+        if pb and (pb.openQty or 0) > 0 and (pb.openCost or 0) > 0 then
+            r.openQty = pb.openQty
+            r.openAvgCost = math.floor((pb.openCost / pb.openQty) + 0.5)
+        end
+
+        if r.avgBuy and r.avgBuy > 0 and r.avgSellNet and r.avgSellNet > 0 then
+            r.isTwoWay = true
+            r.unitSpread = r.avgSellNet - r.avgBuy
+            r.spreadPct = (r.unitSpread / r.avgBuy) * 100
+            r.matchedUnits = math.min(r.buyQty, r.sellQty)
+            r.estFlipProfit = (r.realizedQty > 0) and r.realizedProfit or (r.unitSpread * r.matchedUnits)
+            local refCost = (r.realizedCost > 0) and r.realizedCost or (r.avgBuy * r.matchedUnits)
+            out.twoWayCount = out.twoWayCount + 1
+            out.totalRealizedFlip = out.totalRealizedFlip + r.estFlipProfit
+            out.totalFlipCost = out.totalFlipCost + refCost
+            if not out.bestItem or (r.estFlipProfit or -999999999) > (out.bestItem.estFlipProfit or -999999999) then
+                out.bestItem = r
+            end
+        end
+        table.insert(out.items, r)
+    end
+
+    out.uniqueCount = #out.items
+    if out.totalFlipCost > 0 then
+        out.avgFlipMarginPct = (out.totalRealizedFlip / out.totalFlipCost) * 100
+    end
+
+    table.sort(out.items, function(a, b)
+        if sortBy == "SPREAD" then
+            local sa = a.spreadPct or -999999
+            local sb = b.spreadPct or -999999
+            if sa ~= sb then return sa > sb end
+        elseif sortBy == "VOL" then
+            if a.totalVol ~= b.totalVol then return a.totalVol > b.totalVol end
+        else -- PROFIT (default: two-way flips by profit, then highest net sales)
+            local pa = a.isTwoWay and (a.estFlipProfit or 0) or (a.sellNetTotal - a.buyTotal * 0.25)
+            local pb2 = b.isTwoWay and (b.estFlipProfit or 0) or (b.sellNetTotal - b.buyTotal * 0.25)
+            if pa ~= pb2 then return pa > pb2 end
+        end
+        return (a.lastT or 0) > (b.lastT or 0)
+    end)
+
+    return out
 end
 
 function Ledger.GetDESnipeSummary()
@@ -849,6 +1070,16 @@ AM.Subscribe(function(event)
                     tx.realizedProfit = rp
                     tx.realizedPct = rpct
                     tx.flipQty = fq
+                end
+            end
+        end
+
+        -- Build/backfill compact personal SALE averages (O(1) tooltip lookup, ~80B per unique item)
+        if type(AM.region.saleStats) ~= "table" or next(AM.region.saleStats) == nil or needReplay then
+            AM.region.saleStats = {}
+            for _, tx in ipairs(txs) do
+                if tx and tx.kind == "SALE" and tx.item then
+                    Ledger.RecordSaleStats(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.net, tx.cut, tx.deposit, tx.t)
                 end
             end
         end

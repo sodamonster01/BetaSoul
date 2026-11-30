@@ -8,8 +8,9 @@ local state = UI.State
 
 local ledgerHorizon = 14        -- 1=24H, 7=7D, 14=14D, 30=30D, 0=ALL
 local ledgerCharFilter = "ALL"
-local ledgerView = "AUCTIONS"   -- AUCTIONS | MOBS | FARM
+local ledgerView = "AUCTIONS"   -- AUCTIONS | TRADES | MOBS | FARM
 local ledgerMobMinKills = 1     -- 1 or 10
+local ledgerTradeSort = "PROFIT" -- PROFIT | SPREAD | VOL
 
 local function buildLedgerTab(parent)
     local p = CreateFrame("Frame", nil, parent, "BackdropTemplate")
@@ -22,21 +23,28 @@ local function buildLedgerTab(parent)
     bar:SetPoint("TOPRIGHT", -8, -8)
     styleBox(bar, COLORS.bg, COLORS.border)
 
-    local aucBtn = makeButton(bar, "AUCTIONS", 76, 22, function()
+    local aucBtn = makeButton(bar, "AUCTIONS", 72, 22, function()
         ledgerView = "AUCTIONS"
         UI.Refresh()
     end)
     aucBtn:SetPoint("LEFT", 6, 0)
     p._aucBtn = aucBtn
 
-    local mobBtn = makeButton(bar, "MOB EV", 64, 22, function()
+    local trdBtn = makeButton(bar, "MY TRADES", 76, 22, function()
+        ledgerView = "TRADES"
+        UI.Refresh()
+    end)
+    trdBtn:SetPoint("LEFT", aucBtn, "RIGHT", 4, 0)
+    p._trdBtn = trdBtn
+
+    local mobBtn = makeButton(bar, "MOB EV", 60, 22, function()
         ledgerView = "MOBS"
         UI.Refresh()
     end)
-    mobBtn:SetPoint("LEFT", aucBtn, "RIGHT", 4, 0)
+    mobBtn:SetPoint("LEFT", trdBtn, "RIGHT", 4, 0)
     p._mobBtn = mobBtn
 
-    local farmBtn = makeButton(bar, "FARM & NODES", 98, 22, function()
+    local farmBtn = makeButton(bar, "FARM & NODES", 94, 22, function()
         ledgerView = "FARM"
         UI.Refresh()
     end)
@@ -44,13 +52,13 @@ local function buildLedgerTab(parent)
     p._farmBtn = farmBtn
 
     local lbl = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    lbl:SetPoint("LEFT", farmBtn, "RIGHT", 10, 0)
+    lbl:SetPoint("LEFT", farmBtn, "RIGHT", 8, 0)
     lbl:SetFont(STANDARD_TEXT_FONT, 10, "")
     lbl:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
     lbl:SetText("Account-wide sales, buys & mob gold/kill")
     p._subLbl = lbl
 
-    local charBtn = makeButton(bar, "ALL CHARS", 88, 22, function()
+    local charBtn = makeButton(bar, "ALL CHARS", 82, 22, function()
         if ledgerCharFilter == "ALL" then
             ledgerCharFilter = AM.Ledger.GetCharKey()
         else
@@ -65,7 +73,7 @@ local function buildLedgerTab(parent)
     local hs = { { "ALL", 0 }, { "30D", 30 }, { "7D", 7 }, { "24H", 1 } }
     local prev = charBtn
     for _, h in ipairs(hs) do
-        local hb = makeButton(bar, h[1], 36, 22, function()
+        local hb = makeButton(bar, h[1], 34, 22, function()
             ledgerHorizon = h[2]
             UI.Refresh()
         end)
@@ -73,6 +81,20 @@ local function buildLedgerTab(parent)
         p._hBtns[h[2]] = hb
         prev = hb
     end
+
+    local trdSortBtn = makeButton(bar, "PROFIT", 60, 22, function()
+        if ledgerTradeSort == "PROFIT" then
+            ledgerTradeSort = "SPREAD"
+        elseif ledgerTradeSort == "SPREAD" then
+            ledgerTradeSort = "VOL"
+        else
+            ledgerTradeSort = "PROFIT"
+        end
+        UI.Refresh()
+    end)
+    trdSortBtn:SetPoint("RIGHT", prev, "LEFT", -4, 0)
+    trdSortBtn:Hide()
+    p._trdSortBtn = trdSortBtn
 
     local mobFilterBtn = makeButton(bar, "ALL MOBS", 84, 22, function()
         ledgerMobMinKills = (ledgerMobMinKills == 1) and 10 or 1
@@ -145,6 +167,7 @@ local function buildLedgerTab(parent)
     p._scroll = sf
     p._content = content
     p._rows = {}
+    p._tradeRows = {}
 
     p:SetScript("OnSizeChanged", function(self)
         local h = self:GetHeight()
@@ -244,19 +267,195 @@ end
 
 
 local function refreshLedger(p)
+    local isTrd  = (ledgerView == "TRADES")
     local isMobs = (ledgerView == "MOBS")
     local isFarm = (ledgerView == "FARM")
-    local isAuc  = (not isMobs) and (not isFarm)
+    local isAuc  = (not isTrd) and (not isMobs) and (not isFarm)
     p._aucBtn:SetActive(isAuc)
+    if p._trdBtn then p._trdBtn:SetActive(isTrd) end
     p._mobBtn:SetActive(isMobs)
     p._farmBtn:SetActive(isFarm)
-    p._charBtn:SetShown(isAuc)
-    for _, b in pairs(p._hBtns) do b:SetShown(isAuc) end
+    local showTimeFilter = isAuc or isTrd
+    p._charBtn:SetShown(showTimeFilter)
+    for _, b in pairs(p._hBtns) do b:SetShown(showTimeFilter) end
+    if p._trdSortBtn then p._trdSortBtn:SetShown(isTrd) end
     p._mobFilterBtn:SetShown(isMobs)
     p._sessBtn:SetShown(isFarm)
 
     local rowW = math.max(660, (p._scroll:GetWidth() or 760) - 6)
     p._content:SetWidth(rowW)
+
+    if p._tradeRows then
+        for _, r in ipairs(p._tradeRows) do r:Hide() end
+    end
+
+    if isTrd then
+        for _, r in ipairs(p._rows) do r:Hide() end
+        p._subLbl:SetText("Buy vs. Sell Avg (net 5%)")
+        p._charBtn._label:SetText(ledgerCharFilter == "ALL" and "ALL CHARS" or ledgerCharFilter)
+        for d, b in pairs(p._hBtns) do b:SetActive(d == ledgerHorizon) end
+        if p._trdSortBtn then
+            p._trdSortBtn._label:SetText(ledgerTradeSort)
+            p._trdSortBtn:SetActive(true)
+        end
+        p._chart:Hide()
+        p._scroll:ClearAllPoints()
+        p._scroll:SetPoint("TOPLEFT", p._kpiStrip, "BOTTOMLEFT", 0, -8)
+        p._scroll:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -28, 8)
+
+        local td = (AM.Ledger and AM.Ledger.GetAllPersonalTrades)
+            and AM.Ledger.GetAllPersonalTrades(ledgerHorizon, ledgerCharFilter, ledgerTradeSort)
+            or { items = {}, uniqueCount = 0, twoWayCount = 0, totalRealizedFlip = 0 }
+
+        p._kpis[1]._title:SetText("ITEMS TRADED")
+        p._kpis[1]._val:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+        p._kpis[1]._val:SetText(string.format("%d  |cff64748b(%d flipped)|r", td.uniqueCount or 0, td.twoWayCount or 0))
+
+        p._kpis[2]._title:SetText("TWO-WAY FLIP NET")
+        local fp = td.totalRealizedFlip or 0
+        local fc = (fp >= 0) and COLORS.emerald or COLORS.crimson
+        p._kpis[2]._val:SetTextColor(fc[1], fc[2], fc[3], 1)
+        p._kpis[2]._val:SetText((fp >= 0 and "+" or "") .. AM.Core.FormatGold(fp, true))
+
+        p._kpis[3]._title:SetText("AVG FLIP MARGIN")
+        if td.avgFlipMarginPct ~= nil then
+            local mc = (td.avgFlipMarginPct >= 0) and COLORS.cyan or COLORS.crimson
+            p._kpis[3]._val:SetTextColor(mc[1], mc[2], mc[3], 1)
+            p._kpis[3]._val:SetText(string.format("%+.1f%%", td.avgFlipMarginPct))
+        else
+            p._kpis[3]._val:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            p._kpis[3]._val:SetText("--")
+        end
+
+        p._kpis[4]._title:SetText("TOP FLIP ITEM")
+        if td.bestItem and td.bestItem.estFlipProfit then
+            p._kpis[4]._val:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+            local bName = td.bestItem.name or "?"
+            if #bName > 16 then bName = bName:sub(1, 15) .. "…" end
+            local bs = td.bestItem.estFlipProfit >= 0 and "+" or ""
+            p._kpis[4]._val:SetText(bName .. " " .. bs .. AM.Core.FormatGold(td.bestItem.estFlipProfit, true))
+        else
+            p._kpis[4]._val:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            p._kpis[4]._val:SetText("--")
+        end
+
+        local items = td.items or {}
+        local shown = math.min(#items, 120)
+        local buyX = math.max(220, math.floor(rowW * 0.34))
+        local sellX = math.max(380, math.floor(rowW * 0.56))
+        for i = 1, shown do
+            local it = items[i]
+            local r = p._tradeRows[i]
+            if not r then
+                r = CreateFrame("Button", nil, p._content, "BackdropTemplate")
+                r:SetSize(rowW, 30)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(20, 20)
+                r._ico:SetPoint("LEFT", 6, 0)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("LEFT", r._ico, "RIGHT", 8, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetHeight(14)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._buy = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._buy:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._sell = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._sell:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._spread = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._spread:SetPoint("RIGHT", -92, 0)
+                r._spread:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r._net = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._net:SetPoint("RIGHT", -8, 0)
+                r._net:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                p._tradeRows[i] = r
+            end
+
+            r:SetSize(rowW, 30)
+            local borderCol = it.isTwoWay and ((it.unitSpread or 0) >= 0 and COLORS.emerald or COLORS.crimson) or COLORS.border
+            styleBox(r, COLORS.bg, borderCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 32)
+            r._name:ClearAllPoints()
+            r._name:SetPoint("LEFT", r._ico, "RIGHT", 8, 0)
+            r._name:SetWidth(math.max(120, buyX - 42))
+            r._buy:ClearAllPoints()
+            r._buy:SetPoint("LEFT", r, "LEFT", buyX, 0)
+            r._sell:ClearAllPoints()
+            r._sell:SetPoint("LEFT", r, "LEFT", sellX, 0)
+
+            r._ico:SetTexture(it.icon or 134400)
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            local holdTag = (it.openQty and it.openQty > 0) and string.format(" |cff38bdf8[hold %d]|r", it.openQty) or ""
+            r._name:SetText((it.name or "?") .. holdTag)
+
+            if it.buyQty > 0 and it.avgBuy then
+                r._buy:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
+                r._buy:SetText(string.format("Buy %s |cff64748b(x%d)|r", AM.Core.FormatGold(it.avgBuy, true), it.buyQty))
+            else
+                r._buy:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._buy:SetText("Farmed / 0 bought")
+            end
+
+            if it.sellQty > 0 and it.avgSellNet then
+                r._sell:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+                r._sell:SetText(string.format("Sell %s |cff64748b(x%d)|r", AM.Core.FormatGold(it.avgSellNet, true), it.sellQty))
+            else
+                r._sell:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._sell:SetText("Holding / 0 sold")
+            end
+
+            if it.isTwoWay and it.unitSpread ~= nil then
+                local sc = (it.unitSpread >= 0) and COLORS.emerald or COLORS.crimson
+                local sg = (it.unitSpread >= 0) and "+" or ""
+                r._spread:SetTextColor(sc[1], sc[2], sc[3], 1)
+                r._spread:SetText(string.format("%s%s (%+.0f%%)", sg, AM.Core.FormatGold(it.unitSpread, true), it.spreadPct or 0))
+
+                local nVal = it.estFlipProfit or 0
+                local nc = (nVal >= 0) and COLORS.emerald or COLORS.crimson
+                r._net:SetTextColor(nc[1], nc[2], nc[3], 1)
+                r._net:SetText((nVal >= 0 and "+" or "") .. AM.Core.FormatGold(nVal, true))
+            elseif it.sellQty > 0 then
+                r._spread:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._spread:SetText("FARMED")
+                r._net:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+                r._net:SetText("+" .. AM.Core.FormatGold(it.sellNetTotal, true))
+            else
+                r._spread:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+                r._spread:SetText("STOCKED")
+                r._net:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
+                r._net:SetText("-" .. AM.Core.FormatGold(it.buyTotal, true))
+            end
+
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                if it.itemID and GameTooltip.SetItemByID then
+                    GameTooltip:SetItemByID(it.itemID)
+                else
+                    GameTooltip:AddLine(it.name or "Item", 0.22, 0.74, 0.97)
+                    if it.avgBuy then
+                        GameTooltip:AddDoubleLine("Your Avg Buy:", AM.Core.FormatGold(it.avgBuy) .. " (x" .. it.buyQty .. ")", 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
+                    end
+                    if it.avgSellNet then
+                        GameTooltip:AddDoubleLine("Your Avg Sell (net):", AM.Core.FormatGold(it.avgSellNet) .. " (x" .. it.sellQty .. ")", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+                    end
+                end
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r:SetScript("OnClick", function()
+                if it.itemID then
+                    state.selectedKey = it.itemID
+                    state.activeTab = "MARKET"
+                    UI.Refresh()
+                end
+            end)
+            r:Show()
+        end
+        p._content:SetHeight(math.max(1, shown * 32))
+        return
+    end
 
     if isFarm then
         local active = AM.MobLoot and AM.MobLoot.GetActiveSessionStats()
