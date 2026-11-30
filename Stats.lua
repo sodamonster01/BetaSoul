@@ -336,9 +336,34 @@ function Stats.Analyze(samples, horizonDays, minSamples)
     return res
 end
 
+-- Hot-path hover/tooltip caches (epoch-invalidated on scan/history/DE updates -> zero repeated sorts on hover)
+local statsCacheEpoch = 0
+local medCache = {}
+local velCache = {}
+local deCache = {}
+local NONE_SENTINEL = {}
+
+function Stats.InvalidateCaches()
+    statsCacheEpoch = statsCacheEpoch + 1
+    medCache = {}
+    velCache = {}
+    deCache = {}
+end
+
+AM.Subscribe(function(event)
+    if event == "DB_READY" or event == "FULL_SCAN_COMPLETE" or event == "HISTORY_UPDATED" or event == "SELL_REFRESH" then
+        Stats.InvalidateCaches()
+    end
+end)
+
 -- Rolling median for any itemID (prefers watchlist history, falls back to realmStats from FULL AH)
 function Stats.GetRollingMedian(itemID)
     if not AM.region or not itemID then return nil, 0 end
+    local hit = medCache[itemID]
+    if hit ~= nil then
+        if hit == NONE_SENTINEL then return nil, 0, nil, nil end
+        return hit[1], hit[2], hit[3], hit[4]
+    end
     local hist = AM.region.history and AM.region.history[itemID]
     if hist and #hist >= 2 then
         local vals = {}
@@ -349,7 +374,9 @@ function Stats.GetRollingMedian(itemID)
         end
         if #vals >= 2 then
             table.sort(vals)
-            return math.floor(Stats.Quantile(vals, 0.5) + 0.5), #vals, vals[1], vals[#vals]
+            local m = math.floor(Stats.Quantile(vals, 0.5) + 0.5)
+            medCache[itemID] = { m, #vals, vals[1], vals[#vals] }
+            return m, #vals, vals[1], vals[#vals]
         end
     end
     local st = AM.region.realmStats and AM.region.realmStats[itemID]
@@ -360,9 +387,12 @@ function Stats.GetRollingMedian(itemID)
         end
         if #vals >= 2 then
             table.sort(vals)
-            return math.floor(Stats.Quantile(vals, 0.5) + 0.5), #vals, vals[1], vals[#vals]
+            local m = math.floor(Stats.Quantile(vals, 0.5) + 0.5)
+            medCache[itemID] = { m, #vals, vals[1], vals[#vals] }
+            return m, #vals, vals[1], vals[#vals]
         end
     end
+    medCache[itemID] = NONE_SENTINEL
     return nil, 0, nil, nil
 end
 
@@ -389,6 +419,10 @@ end
 -- Empirical Supply Burn Rate / Velocity (measures real buyer drawdown turnover across scans)
 function Stats.GetSupplyVelocity(itemID)
     if not AM.region or not itemID then return nil end
+    local hit = velCache[itemID]
+    if hit ~= nil then
+        return (hit == NONE_SENTINEL) and nil or hit
+    end
     local qs = {}
     local st = AM.region.realmStats and AM.region.realmStats[itemID]
     if type(st) == "table" and type(st.q) == "table" and #st.q >= 4 then
@@ -408,14 +442,20 @@ function Stats.GetSupplyVelocity(itemID)
             end
         end
     end
-    if #qs < 4 then return nil end
+    if #qs < 4 then
+        velCache[itemID] = NONE_SENTINEL
+        return nil
+    end
 
     local sorted = {}
     for i = 1, #qs do sorted[i] = qs[i] end
     table.sort(sorted)
     local medQ = Stats.Quantile(sorted, 0.50)
     -- Skip single/tiny-listing gear (e.g. 1-2 BoE shoulders bouncing 1->2 fakes high % burn)
-    if not medQ or medQ < 5 then return nil end
+    if not medQ or medQ < 5 then
+        velCache[itemID] = NONE_SENTINEL
+        return nil
+    end
 
     local drops, dropUnits = 0, 0
     local steps = #qs - 1
@@ -436,7 +476,7 @@ function Stats.GetSupplyVelocity(itemID)
     elseif avgDropUnits >= 1 and burnPct >= 4.5 then
         tier = "MED"
     end
-    return {
+    local res = {
         tier = tier,
         burnPct = burnPct,
         avgDropUnits = avgDropUnits,
@@ -444,6 +484,8 @@ function Stats.GetSupplyVelocity(itemID)
         medQty = medQ,
         samples = #qs,
     }
+    velCache[itemID] = res
+    return res
 end
 
 -- Unified market summary for Tooltips, Sell, Radar, and Analytics
@@ -1198,9 +1240,14 @@ end
 
 function Stats.GetDisenchantValue(itemID)
     if not AM.region or not itemID then return nil end
-    if DE_NON_DISENCHANTABLE_IDS[itemID] then return nil end
-    if AM.db and AM.db.nonDE and AM.db.nonDE[itemID] then return nil end
+    local hit = deCache[itemID]
+    if hit ~= nil then
+        return (hit == NONE_SENTINEL) and nil or hit
+    end
+    if DE_NON_DISENCHANTABLE_IDS[itemID] then deCache[itemID] = NONE_SENTINEL; return nil end
+    if AM.db and AM.db.nonDE and AM.db.nonDE[itemID] then deCache[itemID] = NONE_SENTINEL; return nil end
     if AM.Logistics and AM.Logistics.IsProtectedUtilityItem and AM.Logistics.IsProtectedUtilityItem(itemID) then
+        deCache[itemID] = NONE_SENTINEL
         return nil
     end
 
@@ -1288,7 +1335,7 @@ function Stats.GetDisenchantValue(itemID)
         bestAction = "DE"
     end
 
-    return {
+    local res = {
         grossEV = grossEV,
         netEV = netEV,
         vendor = vendor,
@@ -1307,6 +1354,8 @@ function Stats.GetDisenchantValue(itemID)
         topMatName = dropList[1] and dropList[1].name or "Mats",
         drops = dropList,
     }
+    deCache[itemID] = res
+    return res
 end
 
 -- Live AH Disenchant & Below-Vendor Snipe Scanner (powers MARKET -> DE SNIPE)

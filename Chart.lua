@@ -118,6 +118,7 @@ function Chart.Create(parent)
         crossDot:Hide()
         tip:Hide()
         f._points = {}
+        f._lastHoverBest = nil
     end
 
     function f:SetData(analysis, isIndex)
@@ -551,19 +552,26 @@ function Chart.Create(parent)
         leg:SetText("|cff38bdf8— Cheapest AH|r   |cfff59e0b— Typical|r   |cff64a8cc■ Normal Range|r")
     end
 
-    -- Hover crosshair snapping to nearest point (Price / Cashflow / Net Worth)
-    f:SetScript("OnUpdate", function(self)
+    -- Hover crosshair snapping to nearest point (zero CPU when mouse is outside chart; zero GC on stationary point)
+    local function hideCrosshair()
+        f._lastHoverBest = nil
+        if crossV:IsShown() then
+            crossV:Hide()
+            crossDot:Hide()
+            tip:Hide()
+        end
+    end
+
+    local function onChartHoverUpdate(self)
         if not self:IsMouseOver() or #self._points == 0 then
-            if crossV:IsShown() then
-                crossV:Hide()
-                crossDot:Hide()
-                tip:Hide()
-            end
+            hideCrosshair()
             return
         end
         local scale = self:GetEffectiveScale()
         local cx = GetCursorPosition() / scale
-        local localX = cx - self:GetLeft()
+        local left = self:GetLeft()
+        if not left then return end
+        local localX = cx - left
 
         local best, bestDist = nil, math.huge
         for i = 1, #self._points do
@@ -575,11 +583,13 @@ function Chart.Create(parent)
             end
         end
         if not best or bestDist > 48 then
-            crossV:Hide()
-            crossDot:Hide()
-            tip:Hide()
+            hideCrosshair()
             return
         end
+        if best == self._lastHoverBest and tip:IsShown() then
+            return
+        end
+        self._lastHoverBest = best
 
         local h = self:GetHeight()
         crossV:SetStartPoint("BOTTOMLEFT", self, best.x, PAD_BOTTOM)
@@ -642,6 +652,18 @@ function Chart.Create(parent)
             tip:SetPoint("RIGHT", self, "BOTTOMLEFT", best.x - 10, math.min(h - th * 0.6 - 8, math.max(PAD_BOTTOM + th * 0.6, best.y)))
         end
         tip:Show()
+    end
+
+    f:SetScript("OnEnter", function(self)
+        self:SetScript("OnUpdate", onChartHoverUpdate)
+    end)
+    f:SetScript("OnLeave", function(self)
+        self:SetScript("OnUpdate", nil)
+        hideCrosshair()
+    end)
+    f:SetScript("OnHide", function(self)
+        self:SetScript("OnUpdate", nil)
+        hideCrosshair()
     end)
 
     f:SetScript("OnSizeChanged", function(self)

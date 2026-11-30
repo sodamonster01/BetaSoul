@@ -1,0 +1,1522 @@
+local _, AM = ...
+
+local UI = AM.UI
+local COLORS = UI.COLORS
+local styleBox = UI.StyleBox
+local makeButton = UI.MakeButton
+local state = UI.State
+
+local bagPicker = nil
+local essentialsTargetChar = nil   -- nil = current player, or snapshotted alt name
+local flipperMatsOnly = true
+local flipperFloodOnly = true
+local flipperCacheKey = nil
+local deSnipeMinRoi = 10
+local deSnipeIncludeVendor = true
+local deSnipeCacheKey = nil
+
+-- Bag commodity picker modal (for adding to Market watchlist)
+local function toggleBagPicker()
+    if not UI.GetMainFrame() then return end
+    if bagPicker and bagPicker:IsShown() then
+        bagPicker:Hide()
+        return
+    end
+    if not bagPicker then
+        bagPicker = CreateFrame("Frame", nil, UI.GetMainFrame(), "BackdropTemplate")
+        bagPicker:SetSize(300, 340)
+        bagPicker:SetPoint("BOTTOMLEFT", UI.GetMainFrame(), "BOTTOMLEFT", 14, 44)
+        bagPicker:SetFrameStrata("DIALOG")
+        styleBox(bagPicker, COLORS.bg, COLORS.cyan)
+
+        local title = bagPicker:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        title:SetPoint("TOPLEFT", 10, -8)
+        title:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+        title:SetText("TRACK COMMODITIES FROM BAGS")
+
+        local closeB = makeButton(bagPicker, "×", 20, 20, function() bagPicker:Hide() end)
+        closeB:SetPoint("TOPRIGHT", -6, -5)
+
+        local sf = CreateFrame("ScrollFrame", nil, bagPicker, "UIPanelScrollFrameTemplate")
+        sf:SetPoint("TOPLEFT", 8, -30)
+        sf:SetPoint("BOTTOMRIGHT", -28, 8)
+
+        local content = CreateFrame("Frame", nil, sf)
+        content:SetSize(256, 1)
+        sf:SetScrollChild(content)
+        bagPicker._content = content
+        bagPicker._rows = {}
+    end
+
+    local items = AM.Core.GetBagCommodities()
+    local content = bagPicker._content
+    for _, r in ipairs(bagPicker._rows) do r:Hide() end
+
+    if #items == 0 then
+        local r = bagPicker._rows[1]
+        if not r then
+            r = CreateFrame("Button", nil, content, "BackdropTemplate")
+            r:SetSize(252, 26)
+            r._txt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            r._txt:SetPoint("LEFT", 6, 0)
+            bagPicker._rows[1] = r
+        end
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", 0, 0)
+        r:SetBackdrop(nil)
+        r._txt:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+        r._txt:SetText("No stackable trade goods found in bags.")
+        r:SetScript("OnClick", nil)
+        r:Show()
+        content:SetHeight(32)
+    else
+        for i, item in ipairs(items) do
+            local r = bagPicker._rows[i]
+            if not r then
+                r = CreateFrame("Button", nil, content, "BackdropTemplate")
+                r:SetSize(252, 26)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(18, 18)
+                r._ico:SetPoint("LEFT", 4, 0)
+                r._txt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._txt:SetPoint("LEFT", r._ico, "RIGHT", 6, 0)
+                r._txt:SetPoint("RIGHT", r, "RIGHT", -48, 0)
+                r._txt:SetJustifyH("LEFT")
+                r._tag = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._tag:SetPoint("RIGHT", -6, 0)
+                bagPicker._rows[i] = r
+            end
+            styleBox(r, item.tracked and { 0.08, 0.18, 0.24, 1 } or COLORS.panel, COLORS.border)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 28)
+            r._ico:SetTexture(item.icon)
+            r._txt:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._txt:SetText(item.name)
+            r._tag:SetText(item.tracked and "|cff34d399TRACKED|r" or "|cff38bdf8+ ADD|r")
+            r:SetScript("OnClick", function()
+                if AM.region.watchlist[item.id] then
+                    AM.Core.RemoveWatchItem(item.id)
+                else
+                    AM.Core.AddWatchItem(item.id)
+                    state.selectedKey = item.id
+                end
+                bagPicker:Hide()
+                toggleBagPicker()
+            end)
+            r:Show()
+        end
+        content:SetHeight(#items * 28 + 4)
+    end
+    bagPicker:Show()
+end
+
+-- =========================================================================
+-- BUILD THE 5 TAB PANELS
+-- =========================================================================
+local function buildMarketTab(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints(parent)
+
+    -- Top Actionable Weather Strip (Cross-character held spikes + Watchlist buy dips)
+    local weatherBar = CreateFrame("Button", nil, p, "BackdropTemplate")
+    weatherBar:SetHeight(24)
+    weatherBar:SetPoint("TOPLEFT", 0, 0)
+    weatherBar:SetPoint("TOPRIGHT", 0, 0)
+    weatherBar:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    styleBox(weatherBar, COLORS.bg, COLORS.border)
+
+    local wRight = weatherBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    wRight:SetPoint("RIGHT", -8, 0)
+    wRight:SetJustifyH("RIGHT")
+    wRight:SetFont(STANDARD_TEXT_FONT, 10, "")
+    weatherBar._right = wRight
+
+    local wLeft = weatherBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    wLeft:SetPoint("LEFT", 8, 0)
+    wLeft:SetPoint("RIGHT", wRight, "LEFT", -12, 0)
+    wLeft:SetJustifyH("LEFT")
+    wLeft:SetWordWrap(false)
+    wLeft:SetFont(STANDARD_TEXT_FONT, 10, "")
+    weatherBar._left = wLeft
+
+    weatherBar:SetScript("OnEnter", function(self)
+        self:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.9)
+        local w = self._weather or (AM.Stats and AM.Stats.GetActionableWeather and AM.Stats.GetActionableWeather(15, -15))
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Actionable Weather (Your Stock, Deal Alerts & Watchlist)", 0.22, 0.74, 0.97)
+        if w and w.dealAlerts and #w.dealAlerts > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("TARGET DEAL HITS (At or Below Your Price):", 1.00, 0.84, 0.00)
+            for i = 1, math.min(#w.dealAlerts, 8) do
+                local d = w.dealAlerts[i]
+                local tgtTxt = d.targetLabel or AM.Core.FormatGold(d.targetBuy, true)
+                GameTooltip:AddDoubleLine(
+                    "  " .. d.name,
+                    string.format("%s  (<= %s)", AM.Core.FormatGold(d.min, true), tgtTxt),
+                    0.89, 0.91, 0.94,
+                    1.00, 0.84, 0.00
+                )
+            end
+        end
+        if w and w.sellAlerts and #w.sellAlerts > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(string.format("OWNED SPIKES (>= +%d%% vs Typical):", w.sellThreshold or 15), 0.20, 0.83, 0.60)
+            for i = 1, math.min(#w.sellAlerts, 8) do
+                local a = w.sellAlerts[i]
+                local bonus = (a.gainAboveMed and a.gainAboveMed > 0) and (" · +" .. AM.Core.FormatGold(a.gainAboveMed, true) .. " bonus") or ""
+                GameTooltip:AddDoubleLine(
+                    string.format("  %s x%d |cff64748b(%s)|r", a.name, a.qty, a.where),
+                    string.format("+%.0f%%%s", a.deltaPct, bonus),
+                    0.89, 0.91, 0.94,
+                    0.20, 0.83, 0.60
+                )
+            end
+            if #w.sellAlerts > 8 then
+                GameTooltip:AddLine(string.format("  ...and %d more spiking item(s)", #w.sellAlerts - 8), 0.58, 0.64, 0.72)
+            end
+        else
+            GameTooltip:AddLine("No held bag/bank items currently spiking >= +15% vs typical.", 0.58, 0.64, 0.72)
+        end
+        if w and w.buyAlerts and #w.buyAlerts > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(string.format("WATCHLIST ON SALE (<= %d%% vs Typical):", w.buyThreshold or -15), 0.22, 0.74, 0.97)
+            for i = 1, math.min(#w.buyAlerts, 8) do
+                local b = w.buyAlerts[i]
+                GameTooltip:AddDoubleLine(
+                    "  " .. b.name,
+                    string.format("%.0f%%  (%s)", b.deltaPct, AM.Core.FormatGold(b.min, true)),
+                    0.89, 0.91, 0.94,
+                    0.22, 0.74, 0.97
+                )
+            end
+            if #w.buyAlerts > 8 then
+                GameTooltip:AddLine(string.format("  ...and %d more discounted item(s)", #w.buyAlerts - 8), 0.58, 0.64, 0.72)
+            end
+        else
+            GameTooltip:AddLine("No watchlisted items currently discounted <= -15% vs typical.", 0.58, 0.64, 0.72)
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Left-Click: inspect top Sell Spike / Assets  ·  Right-Click: jump to top Deal Hit / Buy Dip", 0.55, 0.65, 0.75)
+        GameTooltip:Show()
+    end)
+    weatherBar:SetScript("OnLeave", function(self)
+        local c = self._borderColor or COLORS.border
+        self:SetBackdropBorderColor(c[1], c[2], c[3], 1)
+        GameTooltip:Hide()
+    end)
+    weatherBar:SetScript("OnClick", function(self, btn)
+        local w = self._weather
+        if not w then return end
+        if btn == "RightButton" then
+            if w.dealAlerts and w.dealAlerts[1] then
+                state.selectedKey = w.dealAlerts[1].id
+                state.marketLens = "BUY"
+                UI.Refresh()
+            elseif w.buyAlerts and w.buyAlerts[1] then
+                state.selectedKey = w.buyAlerts[1].id
+                state.marketLens = "BUY"
+                UI.Refresh()
+            end
+        else
+            if w.sellAlerts and w.sellAlerts[1] then
+                local top = w.sellAlerts[1]
+                if AM.region and AM.region.watchlist and AM.region.watchlist[top.id] then
+                    state.selectedKey = top.id
+                    state.marketLens = "SELL"
+                    UI.Refresh()
+                else
+                    UI.OpenTab("ASSETS")
+                end
+            elseif w.dealAlerts and w.dealAlerts[1] then
+                state.selectedKey = w.dealAlerts[1].id
+                state.marketLens = "BUY"
+                UI.Refresh()
+            elseif w.buyAlerts and w.buyAlerts[1] then
+                state.selectedKey = w.buyAlerts[1].id
+                state.marketLens = "BUY"
+                UI.Refresh()
+            end
+        end
+    end)
+    p._weatherBar = weatherBar
+
+    -- Left Sidebar (Watchlist / Essentials)
+    local side = CreateFrame("Frame", nil, p, "BackdropTemplate")
+    side:SetWidth(242)
+    side:SetPoint("TOPLEFT", weatherBar, "BOTTOMLEFT", 0, -6)
+    side:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 0, 0)
+    side:EnableMouse(true)
+    styleBox(side, COLORS.panel, COLORS.border)
+    p._side = side
+
+    local tokenBtn = CreateFrame("Button", nil, side, "BackdropTemplate")
+    tokenBtn:SetHeight(34)
+    tokenBtn:SetPoint("TOPLEFT", 6, -6)
+    tokenBtn:SetPoint("TOPRIGHT", -6, -6)
+    styleBox(tokenBtn, COLORS.bg, COLORS.border)
+    local tokLbl = tokenBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    tokLbl:SetPoint("TOPLEFT", 8, -5)
+    tokLbl:SetFont(STANDARD_TEXT_FONT, 10, "")
+    tokLbl:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+    tokLbl:SetText("MACRO // BASKET INDEX")
+    local tokVal = tokenBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    tokVal:SetPoint("BOTTOMLEFT", 8, 5)
+    tokVal:SetFont(STANDARD_TEXT_FONT, 10, "")
+    tokVal:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    tokVal:SetText("--")
+    tokenBtn._val = tokVal
+    tokenBtn:SetScript("OnClick", function()
+        state.selectedKey = AM.INDEX_KEY
+        UI.Refresh()
+    end)
+    p._tokenBtn = tokenBtn
+
+    local modeRow = CreateFrame("Frame", nil, side)
+    modeRow:SetHeight(20)
+    modeRow:SetPoint("TOPLEFT", tokenBtn, "BOTTOMLEFT", 0, -5)
+    modeRow:SetPoint("TOPRIGHT", tokenBtn, "BOTTOMRIGHT", 0, -5)
+    local wlModeBtn = makeButton(modeRow, "WATCH", 54, 20, function()
+        state.marketSideMode = "WATCHLIST"
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    wlModeBtn:SetPoint("LEFT", 0, 0)
+    wlModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    local essModeBtn = makeButton(modeRow, "RESTOCK", 60, 20, function()
+        state.marketSideMode = "ESSENTIALS"
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    essModeBtn:SetPoint("LEFT", wlModeBtn, "RIGHT", 3, 0)
+    essModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    local flipModeBtn = makeButton(modeRow, "FLIP", 46, 20, function()
+        state.marketSideMode = "FLIPPER"
+        state.flipperCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipModeBtn:SetPoint("LEFT", essModeBtn, "RIGHT", 3, 0)
+    flipModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    local deModeBtn = makeButton(modeRow, "DE SNIPE", 61, 20, function()
+        state.marketSideMode = "DESNIPE"
+        state.deSnipeCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    deModeBtn:SetPoint("RIGHT", 0, 0)
+    deModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    p._wlModeBtn = wlModeBtn
+    p._essModeBtn = essModeBtn
+    p._flipModeBtn = flipModeBtn
+    p._deModeBtn = deModeBtn
+
+    local lensRow = CreateFrame("Frame", nil, side)
+    lensRow:SetHeight(22)
+    lensRow:SetPoint("TOPLEFT", modeRow, "BOTTOMLEFT", 0, -4)
+    lensRow:SetPoint("TOPRIGHT", modeRow, "BOTTOMRIGHT", 0, -4)
+    local buyLensBtn = makeButton(lensRow, "BUY LENS", 112, 20, function()
+        state.marketLens = "BUY"
+        UI.Refresh()
+    end)
+    buyLensBtn:SetPoint("LEFT", 0, 0)
+    local sellLensBtn = makeButton(lensRow, "SELL LENS", 112, 20, function()
+        state.marketLens = "SELL"
+        UI.Refresh()
+    end)
+    sellLensBtn:SetPoint("RIGHT", 0, 0)
+    p._lensRow = lensRow
+    p._buyLensBtn = buyLensBtn
+    p._sellLensBtn = sellLensBtn
+
+    -- Essentials sub-header (same vertical slot as lensRow when in ESSENTIALS mode)
+    local essRow = CreateFrame("Frame", nil, side)
+    essRow:SetHeight(22)
+    essRow:SetPoint("TOPLEFT", modeRow, "BOTTOMLEFT", 0, -4)
+    essRow:SetPoint("TOPRIGHT", modeRow, "BOTTOMRIGHT", 0, -4)
+    essRow:Hide()
+    local essCharBtn = makeButton(essRow, "For: You", 174, 20, function()
+        local chars = (AM.Gear and AM.Gear.GetAvailableCharacters) and AM.Gear.GetAvailableCharacters() or {}
+        if #chars <= 1 then return end
+        local idx = 1
+        for i, ch in ipairs(chars) do
+            if (essentialsTargetChar == nil and ch.isCurrent) or (essentialsTargetChar == ch.name) then
+                idx = i
+                break
+            end
+        end
+        local nextCh = chars[(idx % #chars) + 1]
+        essentialsTargetChar = nextCh.isCurrent and nil or nextCh.name
+        UI.Refresh()
+    end)
+    essCharBtn:SetPoint("LEFT", 0, 0)
+    essCharBtn._label:ClearAllPoints()
+    essCharBtn._label:SetPoint("LEFT", 6, 0)
+    essCharBtn._label:SetPoint("RIGHT", -6, 0)
+    essCharBtn._label:SetJustifyH("LEFT")
+    local essScanBtn = makeButton(essRow, "Scan", 50, 20, function()
+        local list = p._lastEssentials or {}
+        local ids = {}
+        for _, it in ipairs(list) do table.insert(ids, it.id) end
+        if AM.Scanner and AM.Scanner.ScanItemList then
+            AM.Scanner.ScanItemList(ids)
+        end
+    end)
+    essScanBtn:SetPoint("RIGHT", 0, 0)
+    p._essRow = essRow
+    p._essCharBtn = essCharBtn
+    p._essScanBtn = essScanBtn
+
+    -- Flipper sub-header (same vertical slot as lensRow when in FLIPPER mode)
+    local flipRow = CreateFrame("Frame", nil, side)
+    flipRow:SetHeight(22)
+    flipRow:SetPoint("TOPLEFT", modeRow, "BOTTOMLEFT", 0, -4)
+    flipRow:SetPoint("TOPRIGHT", modeRow, "BOTTOMRIGHT", 0, -4)
+    flipRow:Hide()
+    local flipMatsBtn = makeButton(flipRow, "MATS", 54, 20, function()
+        flipperMatsOnly = not flipperMatsOnly
+        state.flipperCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipMatsBtn:SetPoint("LEFT", 0, 0)
+    local flipFloodBtn = makeButton(flipRow, "FLOODED", 66, 20, function()
+        flipperFloodOnly = not flipperFloodOnly
+        state.flipperCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipFloodBtn:SetPoint("LEFT", flipMatsBtn, "RIGHT", 4, 0)
+    local flipCountLbl = flipRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    flipCountLbl:SetPoint("RIGHT", -2, 0)
+    flipCountLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    flipCountLbl:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+    p._flipRow = flipRow
+    p._flipMatsBtn = flipMatsBtn
+    p._flipFloodBtn = flipFloodBtn
+    p._flipCountLbl = flipCountLbl
+
+    -- DE Snipe sub-header (same vertical slot as lensRow when in DESNIPE mode)
+    local deRow = CreateFrame("Frame", nil, side)
+    deRow:SetHeight(22)
+    deRow:SetPoint("TOPLEFT", modeRow, "BOTTOMLEFT", 0, -4)
+    deRow:SetPoint("TOPRIGHT", modeRow, "BOTTOMRIGHT", 0, -4)
+    deRow:Hide()
+    local deRoiBtn = makeButton(deRow, "ROI 10%+", 62, 20, function()
+        if deSnipeMinRoi == 10 then
+            deSnipeMinRoi = 20
+        elseif deSnipeMinRoi == 20 then
+            deSnipeMinRoi = 5
+        else
+            deSnipeMinRoi = 10
+        end
+        state.deSnipeCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    deRoiBtn:SetPoint("LEFT", 0, 0)
+    deRoiBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    local deVendBtn = makeButton(deRow, "+VENDOR", 64, 20, function()
+        deSnipeIncludeVendor = not deSnipeIncludeVendor
+        state.deSnipeCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    deVendBtn:SetPoint("LEFT", deRoiBtn, "RIGHT", 4, 0)
+    deVendBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    local deCountLbl = deRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    deCountLbl:SetPoint("RIGHT", -2, 0)
+    deCountLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    deCountLbl:SetTextColor(0.85, 0.27, 0.94, 1)
+    p._deRow = deRow
+    p._deRoiBtn = deRoiBtn
+    p._deVendBtn = deVendBtn
+    p._deCountLbl = deCountLbl
+
+    local wlScroll = CreateFrame("ScrollFrame", nil, side, "UIPanelScrollFrameTemplate")
+    wlScroll:SetPoint("TOPLEFT", lensRow, "BOTTOMLEFT", 0, -5)
+    wlScroll:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -24, 38)
+    wlScroll:EnableMouse(true)
+    if wlScroll.SetClipsChildren then wlScroll:SetClipsChildren(true) end
+    local wlContent = CreateFrame("Frame", nil, wlScroll)
+    wlContent:SetSize(206, 1)
+    wlScroll:SetScrollChild(wlContent)
+    p._wlScroll = wlScroll
+    p._wlContent = wlContent
+    p._wlRows = {}
+    p._essRows = {}
+    p._flipRows = {}
+    p._deRows = {}
+
+    local deFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    deFooter:SetPoint("BOTTOMLEFT", 8, 10)
+    deFooter:SetPoint("BOTTOMRIGHT", -8, 10)
+    deFooter:SetJustifyH("LEFT")
+    deFooter:SetFont(STANDARD_TEXT_FONT, 9, "")
+    deFooter:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    deFooter:SetText("Ranked by Net Profit (DE EV after 5% or Vendor).")
+    deFooter:Hide()
+    p._deFooter = deFooter
+
+    local flipFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    flipFooter:SetPoint("BOTTOMLEFT", 8, 10)
+    flipFooter:SetPoint("BOTTOMRIGHT", -8, 10)
+    flipFooter:SetJustifyH("LEFT")
+    flipFooter:SetFont(STANDARD_TEXT_FONT, 9, "")
+    flipFooter:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    flipFooter:SetText("Ranked by Net Flip ROI (after 5% cut). Click for chart.")
+    flipFooter:Hide()
+    p._flipFooter = flipFooter
+
+    local essFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    essFooter:SetPoint("BOTTOMLEFT", 8, 10)
+    essFooter:SetPoint("BOTTOMRIGHT", -8, 10)
+    essFooter:SetJustifyH("LEFT")
+    essFooter:SetFont(STANDARD_TEXT_FONT, 9, "")
+    essFooter:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    essFooter:SetText("At AH: Quote -> Open AH (1 stack). Click row for chart.")
+    essFooter:Hide()
+    p._essFooter = essFooter
+
+    local addBox = CreateFrame("EditBox", nil, side, "BackdropTemplate")
+    addBox:SetHeight(24)
+    addBox:SetPoint("BOTTOMLEFT", 6, 6)
+    addBox:SetPoint("BOTTOMRIGHT", -66, 6)
+    addBox:SetAutoFocus(false)
+    addBox:SetFont(STANDARD_TEXT_FONT, 10, "")
+    addBox:SetTextInsets(6, 6, 0, 0)
+    addBox:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    styleBox(addBox, COLORS.bg, COLORS.border)
+    local placeholder = addBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    placeholder:SetPoint("LEFT", 6, 0)
+    placeholder:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 0.75)
+    placeholder:SetText("Drop item or ID + Enter")
+    addBox:SetScript("OnTextChanged", function(self)
+        placeholder:SetShown((self:GetText() or "") == "")
+    end)
+    addBox:SetScript("OnEnterPressed", function(self)
+        local txt = self:GetText()
+        if txt and txt ~= "" then
+            local ok, msg = AM.Core.AddWatchItem(txt)
+            local id = AM.Core.ParseItemID(txt)
+            if ok and id then
+                state.selectedKey = id
+                if AM.Scanner.GetStatus().ahOpen then AM.Scanner.ScanSingle(id) end
+            else
+                print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+            end
+        end
+        self:SetText("")
+        self:ClearFocus()
+    end)
+    addBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    if hooksecurefunc then
+        hooksecurefunc("ChatEdit_InsertLink", function(text)
+            if text and addBox and addBox:IsVisible() and addBox:HasFocus() then
+                addBox:Insert(text)
+            end
+        end)
+    end
+    addBox:SetScript("OnReceiveDrag", function()
+        local kind, itemID = GetCursorInfo()
+        if kind == "item" and itemID then
+            ClearCursor()
+            AM.Core.AddWatchItem(itemID)
+            state.selectedKey = itemID
+            if AM.Scanner.GetStatus().ahOpen then AM.Scanner.ScanSingle(itemID) end
+        end
+    end)
+
+    local bagsBtn = makeButton(side, "+ BAGS", 56, 24, toggleBagPicker)
+    bagsBtn:SetPoint("BOTTOMRIGHT", -6, 6)
+    p._addBox = addBox
+    p._bagsBtn = bagsBtn
+
+    -- Right Main Panel
+    local main = CreateFrame("Frame", nil, p, "BackdropTemplate")
+    main:SetPoint("TOPLEFT", side, "TOPRIGHT", 8, 0)
+    main:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
+    main:EnableMouse(true)
+    styleBox(main, COLORS.panel, COLORS.border)
+
+    local itemIcon = main:CreateTexture(nil, "ARTWORK")
+    itemIcon:SetSize(32, 32)
+    itemIcon:SetPoint("TOPLEFT", 12, -10)
+    p._itemIcon = itemIcon
+
+    local itemTitle = main:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    itemTitle:SetPoint("TOPLEFT", itemIcon, "TOPRIGHT", 10, 0)
+    itemTitle:SetFont(STANDARD_TEXT_FONT, 14, "OUTLINE")
+    itemTitle:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    p._itemTitle = itemTitle
+
+    local itemSub = main:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    itemSub:SetPoint("TOPLEFT", itemTitle, "BOTTOMLEFT", 0, -2)
+    itemSub:SetFont(STANDARD_TEXT_FONT, 10, "")
+    itemSub:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    p._itemSub = itemSub
+
+    local horizons = { { "7D", 7 }, { "14D", 14 }, { "30D", 30 }, { "ALL", 0 } }
+    p._horizonBtns = {}
+    local prevH = nil
+    for i = #horizons, 1, -1 do
+        local label, days = horizons[i][1], horizons[i][2]
+        local hb = makeButton(main, label, 36, 20, function()
+            AM.settings.horizonDays = days
+            UI.Refresh()
+        end)
+        if not prevH then
+            hb:SetPoint("TOPRIGHT", main, "TOPRIGHT", -12, -10)
+        else
+            hb:SetPoint("RIGHT", prevH, "LEFT", -4, 0)
+        end
+        p._horizonBtns[days] = hb
+        prevH = hb
+    end
+
+    local baro = CreateFrame("Frame", nil, main, "BackdropTemplate")
+    baro:SetHeight(40)
+    baro:SetPoint("TOPLEFT", 12, -48)
+    baro:SetPoint("TOPRIGHT", -12, -48)
+    styleBox(baro, COLORS.bg, COLORS.border)
+    p._baro = baro
+
+    local baroVerdict = baro:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    baroVerdict:SetPoint("TOPLEFT", 10, -5)
+    baroVerdict:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
+    p._baroVerdict = baroVerdict
+
+    -- Compact Deal Alert popup editor for Shopping Radar
+    local alertPop = CreateFrame("Frame", nil, main, "BackdropTemplate")
+    alertPop:SetSize(268, 86)
+    alertPop:SetFrameStrata("DIALOG")
+    styleBox(alertPop, COLORS.bg, COLORS.amber)
+    alertPop:Hide()
+
+    local apTitle = alertPop:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    apTitle:SetPoint("TOPLEFT", 8, -7)
+    apTitle:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+    apTitle:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+    apTitle:SetText("DEAL ALERT (e.g. 5g, 2s 50c, or -10%)")
+
+    local apBox = CreateFrame("EditBox", nil, alertPop, "BackdropTemplate")
+    apBox:SetHeight(22)
+    apBox:SetPoint("TOPLEFT", 8, -26)
+    apBox:SetPoint("TOPRIGHT", -8, -26)
+    apBox:SetAutoFocus(false)
+    apBox:SetFont(STANDARD_TEXT_FONT, 10, "")
+    apBox:SetTextInsets(6, 6, 0, 0)
+    apBox:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    styleBox(apBox, COLORS.panel, COLORS.border)
+    alertPop._box = apBox
+
+    local function commitAlert()
+        if state.selectedKey == AM.INDEX_KEY then alertPop:Hide(); return end
+        local kind, val = AM.Core.ParseDealTarget(apBox:GetText() or "")
+        if not kind then
+            print("|cff38bdf8[Azeroth Meteorology]|r Enter a price (e.g. 1s 20c, 5g), % below typical (-10%), or clear.")
+            return
+        end
+        local _, msg = AM.Core.SetWatchTarget(state.selectedKey, val, kind)
+        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+        apBox:ClearFocus()
+        alertPop:Hide()
+    end
+    apBox:SetScript("OnEnterPressed", commitAlert)
+    apBox:SetScript("OnEscapePressed", function() apBox:ClearFocus(); alertPop:Hide() end)
+
+    local apSave = makeButton(alertPop, "Save", 58, 20, commitAlert)
+    apSave:SetPoint("BOTTOMLEFT", 8, 8)
+    apSave:SetActive(true)
+
+    local apP25 = makeButton(alertPop, "Use Bargain", 84, 20, function()
+        if state.selectedKey == AM.INDEX_KEY then return end
+        local an = p._lastAnalysis
+        if an and an.buyTarget and an.buyTarget > 0 then
+            AM.Core.SetWatchTarget(state.selectedKey, an.buyTarget)
+            alertPop:Hide()
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r No bargain target calculated yet — enter a custom price.")
+        end
+    end)
+    apP25:SetPoint("LEFT", apSave, "RIGHT", 6, 0)
+
+    local apClear = makeButton(alertPop, "Clear", 50, 20, function()
+        if state.selectedKey ~= AM.INDEX_KEY then AM.Core.SetWatchTarget(state.selectedKey, 0) end
+        alertPop:Hide()
+    end)
+    apClear:SetPoint("LEFT", apP25, "RIGHT", 6, 0)
+
+    local apClose = makeButton(alertPop, "×", 20, 20, function() alertPop:Hide() end)
+    apClose:SetPoint("TOPRIGHT", -6, -5)
+    p._alertPop = alertPop
+
+    local alertBtn = makeButton(baro, "+ Deal Alert", 104, 18, function()
+        if state.selectedKey == AM.INDEX_KEY then return end
+        if alertPop:IsShown() then
+            alertPop:Hide()
+            return
+        end
+        local entry = AM.region and AM.region.watchlist and AM.region.watchlist[state.selectedKey]
+        local prefill = ""
+        if entry and type(entry.targetPct) == "number" and entry.targetPct < 0 then
+            prefill = string.format("%.0f%%", entry.targetPct)
+        elseif entry and entry.targetBuy and entry.targetBuy > 0 then
+            prefill = AM.Core.FormatGold(entry.targetBuy)
+        end
+        apBox:SetText(prefill)
+        alertPop:ClearAllPoints()
+        alertPop:SetPoint("TOPRIGHT", p._alertBtn, "BOTTOMRIGHT", 0, -4)
+        alertPop:Show()
+        apBox:SetFocus()
+    end)
+    alertBtn:SetPoint("TOPRIGHT", baro, "TOPRIGHT", -8, -4)
+    p._alertBtn = alertBtn
+
+    local findBtn = makeButton(baro, "Find", 48, 18, function()
+        if state.selectedKey == AM.INDEX_KEY then return end
+        local nm = p._selectedItemName
+        if nm and nm ~= "" and AM.Core and AM.Core.SearchAHItem then
+            local ok, msg = AM.Core.SearchAHItem(nm)
+            if not ok and msg then
+                print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+            end
+        end
+    end)
+    findBtn:SetPoint("RIGHT", alertBtn, "LEFT", -6, 0)
+    p._findBtn = findBtn
+
+    local baroReceipt = baro:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    baroReceipt:SetPoint("BOTTOMLEFT", 10, 5)
+    baroReceipt:SetPoint("RIGHT", -10, 0)
+    baroReceipt:SetJustifyH("LEFT")
+    baroReceipt:SetFont(STANDARD_TEXT_FONT, 10, "")
+    baroReceipt:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    p._baroReceipt = baroReceipt
+
+    local strip = CreateFrame("Frame", nil, main)
+    strip:SetHeight(64)
+    strip:SetPoint("BOTTOMLEFT", 12, 10)
+    strip:SetPoint("BOTTOMRIGHT", -12, 10)
+    p._cards = {}
+    local cardTitles = { "TYPICAL PRICE RANGE", "MARKET DEPTH", "SUPPLY & PRICE SWING", "BEST TIME TO TRADE" }
+    local cardTips = {
+        { "Typical Price Range", "Low (P10) = cheapest 10% of scans.\nTypical = middle price (Median).\nHigh (P90) = top 10% of scans." },
+        { "Market Depth", "Mid Book = price of the middle listed unit on the AH.\nNear Floor = units priced within +5% of the cheapest listing.\nDepth = how active this item's market is." },
+        { "Supply & Price Swing", "Compares current listed quantity to typical supply.\nPrice Swing measures how wide normal prices bounce (IQR / Typical)." },
+        { "Best Time to Trade", "Peak = local 6-hour block with highest average prices (best to sell).\nDip = cheapest 6-hour block (best to buy).\nNeeds >= 2 scans in 2+ time blocks to calibrate." },
+    }
+    for i = 1, 4 do
+        local c = CreateFrame("Frame", nil, strip, "BackdropTemplate")
+        styleBox(c, COLORS.bg, COLORS.border)
+        c:EnableMouse(true)
+        local tipInfo = cardTips[i]
+        c:SetScript("OnEnter", function(self)
+            self:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.85)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(tipInfo[1], 0.22, 0.74, 0.97)
+            GameTooltip:AddLine(tipInfo[2], 0.85, 0.90, 0.95, true)
+            GameTooltip:Show()
+        end)
+        c:SetScript("OnLeave", function(self)
+            self:SetBackdropBorderColor(COLORS.border[1], COLORS.border[2], COLORS.border[3], 1)
+            GameTooltip:Hide()
+        end)
+        local ct = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        ct:SetPoint("TOPLEFT", 7, -5)
+        ct:SetFont(STANDARD_TEXT_FONT, 9, "")
+        ct:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+        ct:SetText(cardTitles[i])
+        local cv = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        cv:SetPoint("TOPLEFT", 7, -19)
+        cv:SetPoint("BOTTOMRIGHT", -5, 5)
+        cv:SetJustifyH("LEFT")
+        cv:SetJustifyV("TOP")
+        cv:SetFont(STANDARD_TEXT_FONT, 10, "")
+        cv:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+        c._val = cv
+        p._cards[i] = c
+    end
+    local function layoutCards()
+        local sw = strip:GetWidth()
+        if not sw or sw < 100 then return end
+        local gap = 6
+        local cw = (sw - gap * 3) / 4
+        for i = 1, 4 do
+            p._cards[i]:ClearAllPoints()
+            p._cards[i]:SetSize(cw, 64)
+            p._cards[i]:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", (i - 1) * (cw + gap), 0)
+        end
+    end
+    strip:SetScript("OnSizeChanged", layoutCards)
+    layoutCards()
+
+    local chart = AM.Chart.Create(main)
+    chart:SetPoint("TOPLEFT", baro, "BOTTOMLEFT", 0, -8)
+    chart:SetPoint("BOTTOMRIGHT", strip, "TOPRIGHT", 0, 8)
+    p._chart = chart
+
+    local function layoutSide()
+        local pw = p:GetWidth()
+        if not pw or pw < 400 then return end
+        local sideW = math.min(310, math.max(242, math.floor(pw * 0.25)))
+        side:SetWidth(sideW)
+        local innerW = sideW - 12
+        -- Proportionally distribute the 4 mode buttons across innerW
+        local gap = 3
+        local avail = innerW - gap * 3
+        local w1 = math.floor(avail * 0.24)
+        local w2 = math.floor(avail * 0.27)
+        local w3 = math.floor(avail * 0.21)
+        local w4 = avail - w1 - w2 - w3
+        wlModeBtn:SetWidth(w1)
+        essModeBtn:SetWidth(w2)
+        flipModeBtn:SetWidth(w3)
+        deModeBtn:SetWidth(w4)
+        local halfW = math.floor((innerW - 4) / 2)
+        buyLensBtn:SetWidth(halfW)
+        sellLensBtn:SetWidth(innerW - 4 - halfW)
+        essCharBtn:SetWidth(math.max(150, innerW - 56))
+    end
+    p:SetScript("OnSizeChanged", layoutSide)
+    layoutSide()
+
+    return p
+end
+
+
+local function refreshMarket(p)
+    local horizon = AM.settings.horizonDays or 14
+    local minSamples = AM.settings.minSamples or 5
+
+    -- Refresh Actionable Weather strip (held spikes + target deal hits + watchlist dips)
+    if p._weatherBar and AM.Stats and AM.Stats.GetActionableWeather then
+        local w = AM.Stats.GetActionableWeather(15, -15)
+        p._weatherBar._weather = w
+        local sN = #w.sellAlerts
+        local dN = w.dealAlerts and #w.dealAlerts or 0
+        local bN = #w.buyAlerts
+        if sN > 0 then
+            local parts = {}
+            for i = 1, math.min(sN, 2) do
+                local a = w.sellAlerts[i]
+                table.insert(parts, string.format("%s |cff34d399+%.0f%%|r |cff64748b(%s)|r", a.name, a.deltaPct, a.where))
+            end
+            local more = (sN > 2) and string.format(" |cff64748b+%d more|r", sN - 2) or ""
+            p._weatherBar._left:SetText(string.format("|cff34d399CASH OUT (%d):|r %s%s", sN, table.concat(parts, "  ·  "), more))
+        else
+            p._weatherBar._left:SetText("|cff64748bWEATHER: CALM — No held stock spiking >= +15% vs typical|r")
+        end
+        if dN > 0 then
+            local d1 = w.dealAlerts[1]
+            local moreD = (dN > 1) and string.format(" +%d", dN - 1) or ""
+            p._weatherBar._right:SetText(string.format("|cffffd700DEAL HIT (%d):|r %s |cff34d399%s|r%s", dN, d1.name, AM.Core.FormatGold(d1.min, true), moreD))
+        elseif bN > 0 then
+            local b1 = w.buyAlerts[1]
+            local moreB = (bN > 1) and string.format(" +%d", bN - 1) or ""
+            p._weatherBar._right:SetText(string.format("|cff38bdf8ON SALE (%d):|r %s |cff38bdf8%.0f%%|r%s", bN, b1.name, b1.deltaPct, moreB))
+        else
+            p._weatherBar._right:SetText("|cff64748bHover for details|r")
+        end
+        local bc = (dN > 0) and COLORS.amber or ((sN > 0) and COLORS.emerald or ((bN > 0) and COLORS.cyan or COLORS.border))
+        p._weatherBar._borderColor = bc
+        p._weatherBar:SetBackdropBorderColor(bc[1], bc[2], bc[3], (dN > 0 or sN > 0 or bN > 0) and 0.80 or 1)
+    end
+
+    for days, btn in pairs(p._horizonBtns) do btn:SetActive(days == horizon) end
+
+    local tokHist = AM.Core.GetHistory(AM.INDEX_KEY)
+    local tokLatest = tokHist[#tokHist]
+    p._tokenBtn._val:SetText(tokLatest and string.format("%.1f (base 100)", tokLatest.min) or "Track & scan items")
+    local tc = (state.selectedKey == AM.INDEX_KEY) and COLORS.cyan or COLORS.border
+    p._tokenBtn:SetBackdropBorderColor(tc[1], tc[2], tc[3], 1)
+
+    local wl = AM.Core.GetSortedWatchlist()
+    local isEssMode = (state.marketSideMode == "ESSENTIALS")
+    local isFlipMode = (state.marketSideMode == "FLIPPER")
+    local isDeMode = (state.marketSideMode == "DESNIPE")
+    local isWlMode = (not isEssMode) and (not isFlipMode) and (not isDeMode)
+    if isWlMode and state.selectedKey ~= AM.INDEX_KEY and not AM.region.watchlist[state.selectedKey] then
+        state.selectedKey = (#wl > 0) and wl[1].id or AM.INDEX_KEY
+    end
+    if p._wlModeBtn then p._wlModeBtn:SetActive(isWlMode) end
+    if p._essModeBtn then p._essModeBtn:SetActive(isEssMode) end
+    if p._flipModeBtn then p._flipModeBtn:SetActive(isFlipMode) end
+    if p._deModeBtn then p._deModeBtn:SetActive(isDeMode) end
+    if p._lensRow then p._lensRow:SetShown(isWlMode) end
+    if p._essRow then p._essRow:SetShown(isEssMode) end
+    if p._flipRow then p._flipRow:SetShown(isFlipMode) end
+    if p._deRow then p._deRow:SetShown(isDeMode) end
+    if p._addBox then p._addBox:SetShown(isWlMode) end
+    if p._bagsBtn then p._bagsBtn:SetShown(isWlMode) end
+    if p._essFooter then p._essFooter:SetShown(isEssMode) end
+    if p._flipFooter then p._flipFooter:SetShown(isFlipMode) end
+    if p._deFooter then p._deFooter:SetShown(isDeMode) end
+
+    for _, r in ipairs(p._wlRows) do r:Hide() end
+    for _, r in ipairs(p._essRows or {}) do r:Hide() end
+    for _, r in ipairs(p._flipRows or {}) do r:Hide() end
+    for _, r in ipairs(p._deRows or {}) do r:Hide() end
+
+    local essByID = {}
+    local flipByID = {}
+    local deByID = {}
+    local wlW = math.max(206, (p._wlScroll and p._wlScroll:GetWidth() or 212) - 4)
+    p._wlContent:SetWidth(wlW)
+
+    if isDeMode then
+        local cacheKey = tostring(deSnipeMinRoi) .. "|" .. tostring(deSnipeIncludeVendor) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
+        if not state.deSnipeCache or deSnipeCacheKey ~= cacheKey then
+            state.deSnipeCache = (AM.Stats and AM.Stats.GetDisenchantSnipes)
+                and AM.Stats.GetDisenchantSnipes({ minRoiPct = deSnipeMinRoi, includeVendor = deSnipeIncludeVendor }) or {}
+            deSnipeCacheKey = cacheKey
+        end
+        local snipes = state.deSnipeCache
+        if p._deRoiBtn then
+            p._deRoiBtn._label:SetText(string.format("ROI %d%%+", deSnipeMinRoi))
+            p._deRoiBtn:SetActive(true)
+        end
+        if p._deVendBtn then
+            p._deVendBtn._label:SetText(deSnipeIncludeVendor and "+VENDOR" or "DE ONLY")
+            p._deVendBtn:SetActive(deSnipeIncludeVendor)
+        end
+        if p._deCountLbl then
+            p._deCountLbl:SetText(string.format("%d snipe%s", #snipes, (#snipes == 1) and "" or "s"))
+        end
+
+        local ahOpen = AM.Scanner and AM.Scanner.GetStatus().ahOpen
+        local rowH = 58
+        for i, d in ipairs(snipes) do
+            deByID[d.id] = d
+            local r = p._deRows[i]
+            if not r then
+                r = CreateFrame("Button", nil, p._wlContent, "BackdropTemplate")
+                r:SetSize(wlW, rowH)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(22, 22)
+                r._ico:SetPoint("TOPLEFT", 6, -6)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 6, 0)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -56, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetHeight(13)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._prof = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._prof:SetPoint("TOPRIGHT", -6, -6)
+                r._prof:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+                r._prices = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._prices:SetPoint("TOPLEFT", r._name, "BOTTOMLEFT", 0, -2)
+                r._prices:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+                r._prices:SetJustifyH("LEFT")
+                r._prices:SetWordWrap(false)
+                r._prices:SetHeight(12)
+                r._prices:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._meta = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._meta:SetPoint("BOTTOMLEFT", 6, 6)
+                r._meta:SetPoint("RIGHT", r, "RIGHT", -48, 0)
+                r._meta:SetJustifyH("LEFT")
+                r._meta:SetWordWrap(false)
+                r._meta:SetHeight(12)
+                r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._find = makeButton(r, "Find", 38, 16, nil)
+                r._find:SetPoint("BOTTOMRIGHT", -5, 4)
+                r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                p._deRows[i] = r
+            end
+
+            local isSel = (state.selectedKey == d.id)
+            local isVend = (d.mode == "VENDOR")
+            local borderCol = isSel and COLORS.cyan or (isVend and COLORS.emerald or { 0.65, 0.25, 0.78, 1 })
+            r:SetSize(wlW, rowH)
+            styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * (rowH + 4))
+            r._ico:SetTexture(d.icon or AM.Core.GetItemIcon(d.id))
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(d.name)
+
+            if isVend then
+                r._prof:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+            else
+                r._prof:SetTextColor(0.85, 0.27, 0.94, 1)
+            end
+            r._prof:SetText("+" .. AM.Core.FormatGold(d.profit, true))
+
+            r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            local tgtWord = isVend and "NPC" or "DE"
+            r._prices:SetText(string.format("%s -> %s %s (+%.0f%%)",
+                AM.Core.FormatGold(d.min, true), tgtWord, AM.Core.FormatGold(d.targetVal, true), d.roiPct or 0))
+
+            local qTag = (d.quality == 3) and "Blue" or "Grn"
+            local kTag = (d.kind == "Weapon") and "Wpn" or "Arm"
+            local modeTag = isVend and "|cff34d399[VENDOR]|r" or "|cffd946ef[DE]|r"
+            r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._meta:SetText(string.format("%s %s %s i%d · %dL", modeTag, qTag, kTag, d.ilvl or 0, d.listings or 1))
+
+            r._find:SetActive(ahOpen)
+            r._find:SetScript("OnClick", function()
+                if d.name and AM.Core and AM.Core.SearchAHItem then
+                    local ok, msg = AM.Core.SearchAHItem(d.name)
+                    if not ok and msg then
+                        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+                    end
+                end
+            end)
+
+            r:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                local tr, tg, tb = isVend and 0.20 or 0.85, isVend and 0.83 or 0.27, isVend and 0.60 or 0.94
+                GameTooltip:AddLine(d.name .. (isVend and "  (Below Vendor Floor!)" or "  (DE Snipe)"), tr, tg, tb)
+                GameTooltip:AddDoubleLine("Cheapest AH Buyout:", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+                if d.de and d.de.vendor and d.de.vendor > 0 then
+                    GameTooltip:AddDoubleLine("Vendor Sell Price:", AM.Core.FormatGold(d.de.vendor), 0.85, 0.90, 0.95, 0.75, 0.82, 0.90)
+                end
+                if d.de and d.de.netEV then
+                    local cal = d.de.calibrated and string.format(" (cal n=%d)", d.de.empCasts or 0) or " (Classic table)"
+                    GameTooltip:AddDoubleLine("Expected DE (after 5%):", AM.Core.FormatGold(d.de.netEV) .. cal, 0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
+                end
+                GameTooltip:AddDoubleLine("Est. Net Profit:", "+" .. AM.Core.FormatGold(d.profit) .. string.format(" (+%.0f%% ROI)", d.roiPct or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+                if d.de and d.de.drops and #d.de.drops > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine(string.format("Expected Yields (ilvl %d %s · bracket %s):", d.ilvl or 0, d.kind or "Gear", d.bracket or "?"), 0.58, 0.64, 0.72)
+                    for _, dr in ipairs(d.de.drops) do
+                        local odds = dr.prob and string.format("%.0f%% x%.1f", dr.prob * 100, dr.avgQty or 1)
+                            or string.format("avg %.2f/DE", dr.avgQty or 0)
+                        GameTooltip:AddDoubleLine("  " .. tostring(dr.name), odds .. " @ " .. AM.Core.FormatGold(dr.price or 0, true),
+                            0.85, 0.90, 0.95, 0.68, 0.76, 0.86)
+                    end
+                end
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Click row for price history · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r:SetScript("OnClick", function()
+                if p._alertPop then p._alertPop:Hide() end
+                if AM.Core and AM.Core.SeedHistoryFromRealmStats then
+                    AM.Core.SeedHistoryFromRealmStats(d.id)
+                end
+                state.selectedKey = d.id
+                state.marketLens = "BUY"
+                UI.Refresh()
+            end)
+            r:Show()
+        end
+        p._wlContent:SetHeight(math.max(1, #snipes * (rowH + 4)))
+    elseif isFlipMode then
+        local cacheKey = tostring(flipperMatsOnly) .. "|" .. tostring(flipperFloodOnly) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
+        if not state.flipperCache or flipperCacheKey ~= cacheKey then
+            state.flipperCache = (AM.Stats and AM.Stats.GetFlipperOpportunities)
+                and AM.Stats.GetFlipperOpportunities({ matsOnly = flipperMatsOnly, requireFlood = flipperFloodOnly }) or {}
+            flipperCacheKey = cacheKey
+        end
+        local deals = state.flipperCache
+        if p._flipMatsBtn then
+            p._flipMatsBtn._label:SetText(flipperMatsOnly and "MATS" or "ALL")
+            p._flipMatsBtn:SetActive(flipperMatsOnly)
+        end
+        if p._flipFloodBtn then
+            p._flipFloodBtn._label:SetText(flipperFloodOnly and "FLOODED" or "ALL DIPS")
+            p._flipFloodBtn:SetActive(flipperFloodOnly)
+        end
+        if p._flipCountLbl then
+            p._flipCountLbl:SetText(string.format("%d deal%s", #deals, (#deals == 1) and "" or "s"))
+        end
+
+        local ahOpen = AM.Scanner and AM.Scanner.GetStatus().ahOpen
+        local rowH = 58
+        for i, d in ipairs(deals) do
+            flipByID[d.id] = d
+            local r = p._flipRows[i]
+            if not r then
+                r = CreateFrame("Button", nil, p._wlContent, "BackdropTemplate")
+                r:SetSize(wlW, rowH)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(22, 22)
+                r._ico:SetPoint("TOPLEFT", 6, -6)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 6, 0)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -52, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetHeight(13)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._roi = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._roi:SetPoint("TOPRIGHT", -6, -6)
+                r._roi:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r._prices = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._prices:SetPoint("TOPLEFT", r._name, "BOTTOMLEFT", 0, -2)
+                r._prices:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+                r._prices:SetJustifyH("LEFT")
+                r._prices:SetWordWrap(false)
+                r._prices:SetHeight(12)
+                r._prices:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._meta = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._meta:SetPoint("BOTTOMLEFT", 6, 6)
+                r._meta:SetPoint("RIGHT", r, "RIGHT", -48, 0)
+                r._meta:SetJustifyH("LEFT")
+                r._meta:SetWordWrap(false)
+                r._meta:SetHeight(12)
+                r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._find = makeButton(r, "Find", 38, 16, nil)
+                r._find:SetPoint("BOTTOMRIGHT", -5, 4)
+                r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                p._flipRows[i] = r
+            end
+
+            local isSel = (state.selectedKey == d.id)
+            local borderCol = isSel and COLORS.cyan or ((d.confidence == "HIGH") and COLORS.emerald or COLORS.border)
+            r:SetSize(wlW, rowH)
+            styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * (rowH + 4))
+            r._ico:SetTexture(d.icon or AM.Core.GetItemIcon(d.id))
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(d.name)
+
+            local rc = (d.netRoiPct >= 40) and COLORS.amber or COLORS.emerald
+            r._roi:SetTextColor(rc[1], rc[2], rc[3], 1)
+            r._roi:SetText(string.format("+%.0f%%", d.netRoiPct))
+
+            r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._prices:SetText(string.format("%s -> %s (%.0f%%)",
+                AM.Core.FormatGold(d.min, true), AM.Core.FormatGold(d.median, true), d.deltaPct))
+
+            local supStr = d.supplyMult and string.format("%.1fx flood", d.supplyMult) or ("x" .. AM.Core.FormatQty(d.qty))
+            local velTag = ""
+            if d.velTier == "FAST" then
+                velTag = "|cff34d399FAST|r · "
+            elseif d.velTier == "MED" then
+                velTag = "|cff38bdf8MED|r · "
+            elseif d.velTier == "SLOW" then
+                velTag = "|cfff59e0bSLOW|r · "
+            end
+            local mc = (d.confidence == "HIGH") and COLORS.emerald or COLORS.cyan
+            r._meta:SetTextColor(mc[1], mc[2], mc[3], 1)
+            r._meta:SetText(string.format("%s%s · %d/%d bnc", velTag, supStr, d.rebounds, d.dips))
+
+            r._find:SetActive(ahOpen)
+            r._find:SetScript("OnClick", function()
+                if d.name and AM.Core and AM.Core.SearchAHItem then
+                    local ok, msg = AM.Core.SearchAHItem(d.name)
+                    if not ok and msg then
+                        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+                    end
+                end
+            end)
+
+            r:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(d.name .. "  (Flip Candidate)", 0.20, 0.83, 0.60)
+                GameTooltip:AddDoubleLine("Buy Now (Cheapest AH):", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+                GameTooltip:AddDoubleLine("Typical Rebound Price:", AM.Core.FormatGold(d.median) .. string.format(" (%.0f%% discount)", d.deltaPct), 0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
+                GameTooltip:AddDoubleLine("Est. Net Profit (after 5%):", "+" .. AM.Core.FormatGold(d.netGain) .. string.format("/ea (+%.0f%% ROI)", d.netRoiPct), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddDoubleLine("Market Depth:", string.format("%s listed across %d sellers", AM.Core.FormatQty(d.qty), d.listings), 0.75, 0.82, 0.90, 0.89, 0.91, 0.94)
+                if d.velTier then
+                    local vr, vg, vb = (d.velTier == "FAST") and 0.20 or ((d.velTier == "MED") and 0.22 or 0.96),
+                        (d.velTier == "FAST") and 0.83 or ((d.velTier == "MED") and 0.74 or 0.62),
+                        (d.velTier == "FAST") and 0.60 or ((d.velTier == "MED") and 0.97 or 0.04)
+                    GameTooltip:AddDoubleLine("Supply Burn (Velocity):",
+                        string.format("%s (%.0f%%/scan · ~%su/scan)", d.velTier, d.burnPct or 0, AM.Core.FormatQty(math.floor((d.avgDropUnits or 0) + 0.5))),
+                        0.75, 0.82, 0.90, vr, vg, vb)
+                end
+                if d.supplyMult then
+                    GameTooltip:AddDoubleLine("Supply vs Typical:", string.format("%.2fx normal (overflooded)", d.supplyMult), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+                end
+                GameTooltip:AddDoubleLine("Proven Rebounds:", string.format("%d of %d dips bounced (%d scans · %s)", d.rebounds, d.dips, d.samples, d.confidence), 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Click row to inspect price chart · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r:SetScript("OnClick", function()
+                if p._alertPop then p._alertPop:Hide() end
+                if AM.Core and AM.Core.SeedHistoryFromRealmStats then
+                    AM.Core.SeedHistoryFromRealmStats(d.id)
+                end
+                state.selectedKey = d.id
+                state.marketLens = "BUY"
+                UI.Refresh()
+            end)
+            r:Show()
+        end
+        p._wlContent:SetHeight(math.max(1, #deals * (rowH + 4)))
+    elseif isEssMode then
+        -- Resolve target character level & class for Essentials scaling
+        local chars = (AM.Gear and AM.Gear.GetAvailableCharacters) and AM.Gear.GetAvailableCharacters() or {}
+        local selChar = chars[1]
+        if essentialsTargetChar then
+            for _, ch in ipairs(chars) do
+                if ch.name == essentialsTargetChar then selChar = ch; break end
+            end
+        end
+        local eName = (selChar and selChar.name) or "You"
+        local eLvl = (selChar and selChar.level) or ((UnitLevel and UnitLevel("player")) or 1)
+        local eClass = (selChar and selChar.classFile) or nil
+        if p._essCharBtn then
+            p._essCharBtn._label:SetText(string.format("For: %s (L%d)", eName, eLvl))
+            p._essCharBtn:SetActive(selChar and (not selChar.isCurrent))
+        end
+        local ahOpen = AM.Scanner and AM.Scanner.GetStatus().ahOpen
+        if p._essScanBtn then p._essScanBtn:SetActive(ahOpen) end
+
+        local essList = (AM.Core and AM.Core.GetEssentialsForCharacter) and AM.Core.GetEssentialsForCharacter(eLvl, eClass) or {}
+        p._lastEssentials = essList
+        local pb = AM.Scanner and AM.Scanner.GetPendingBuy and AM.Scanner.GetPendingBuy() or nil
+
+        local rowH = 68
+        for i, item in ipairs(essList) do
+            essByID[item.id] = item
+            local r = p._essRows[i]
+            if not r then
+                r = CreateFrame("Button", nil, p._wlContent, "BackdropTemplate")
+                r:SetSize(wlW, rowH)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(24, 24)
+                r._ico:SetPoint("TOPLEFT", 6, -6)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 6, 0)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetHeight(13)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._meta = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._meta:SetPoint("TOPLEFT", r._name, "BOTTOMLEFT", 0, -2)
+                r._meta:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+                r._meta:SetJustifyH("LEFT")
+                r._meta:SetWordWrap(false)
+                r._meta:SetHeight(12)
+                r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._note = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._note:SetPoint("BOTTOMLEFT", 6, 8)
+                r._note:SetPoint("RIGHT", r, "RIGHT", -96, 0)
+                r._note:SetJustifyH("LEFT")
+                r._note:SetWordWrap(false)
+                r._note:SetHeight(12)
+                r._note:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._buy = makeButton(r, "Quote", 72, 20, nil)
+                r._buy:SetPoint("BOTTOMRIGHT", -6, 5)
+                r._cancel = makeButton(r, "×", 18, 20, function()
+                    if AM.Scanner and AM.Scanner.CancelPendingBuy then AM.Scanner.CancelPendingBuy() end
+                end)
+                r._cancel:SetPoint("RIGHT", r._buy, "LEFT", -3, 0)
+                r._cancel:Hide()
+                p._essRows[i] = r
+            end
+
+            local isSel = (state.selectedKey == item.id)
+            local isThisPB = pb and pb.itemID == item.id and pb.qty == item.stack
+            local borderCol = isSel and COLORS.cyan or (item.vendorTrap and COLORS.amber or COLORS.border)
+            r:SetSize(wlW, rowH)
+            styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * (rowH + 4))
+            r._ico:SetTexture(item.icon)
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(item.name)
+
+            local bagCol = (item.inBags == 0) and "|cfff87171" or ((item.inBags < item.stack) and "|cfff59e0b" or "|cff34d399")
+            local costStr = item.stackPrice and AM.Core.FormatGold(item.stackPrice, true) or "unscanned"
+            r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._meta:SetText(string.format("%sBags:%d|r · x%d: %s", bagCol, item.inBags or 0, item.stack, costStr))
+
+            if item.vendorTrap then
+                r._note:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+                r._note:SetText("Innkeeper: " .. AM.Core.FormatGold(item.vendorStack, true))
+            elseif item.vendorStack then
+                r._note:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+                r._note:SetText("Vendor: " .. AM.Core.FormatGold(item.vendorStack, true))
+            else
+                local esum = AM.Stats and AM.Stats.GetItemMarketSummary and AM.Stats.GetItemMarketSummary(item.id)
+                if esum and esum.deltaPct then
+                    local nc = (esum.deltaPct <= -10) and COLORS.emerald or ((esum.deltaPct >= 15) and COLORS.crimson or COLORS.muted)
+                    r._note:SetTextColor(nc[1], nc[2], nc[3], 1)
+                    r._note:SetText(string.format("%+.0f%% vs typ", esum.deltaPct))
+                else
+                    r._note:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                    r._note:SetText(item.cat)
+                end
+            end
+
+            r._cancel:Hide()
+            if not ahOpen then
+                r._buy:SetWidth(72)
+                r._buy._label:SetText("AH Closed")
+                r._buy:SetActive(false)
+                r._buy._label:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._buy:SetScript("OnClick", function()
+                    print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House to quote or open Essentials.")
+                end)
+            elseif isThisPB and pb.status == "SEARCHING" then
+                r._buy:SetWidth(72)
+                r._buy._label:SetText("Quoting...")
+                r._buy:SetActive(true)
+                r._buy:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+                r._buy._label:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+                r._buy:SetScript("OnClick", nil)
+            elseif isThisPB and pb.status == "QUOTED" then
+                r._buy:SetWidth(76)
+                r._buy._label:SetText("AH: " .. AM.Core.FormatGold(pb.totalPrice, true))
+                r._buy:SetActive(true)
+                r._buy:SetBackdropColor(0.08, 0.24, 0.17, 1)
+                r._buy:SetBackdropBorderColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+                r._buy._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+                r._cancel:Show()
+                r._buy:SetScript("OnClick", function()
+                    if AM.Scanner and AM.Scanner.OpenEssentialInAH then
+                        AM.Scanner.OpenEssentialInAH(item.name)
+                    end
+                end)
+            else
+                r._buy:SetWidth(72)
+                r._buy._label:SetText("Quote x" .. item.stack)
+                r._buy:SetActive(false)
+                r._buy:SetScript("OnClick", function()
+                    if AM.Scanner and AM.Scanner.StartEssentialQuote then
+                        AM.Scanner.StartEssentialQuote(item.id, item.stack, item.name)
+                    end
+                end)
+            end
+
+            r:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(item.name .. " (x" .. item.stack .. " stack)", 0.22, 0.74, 0.97)
+                GameTooltip:AddDoubleLine("In Your Bags:", tostring(item.inBags or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+                if isThisPB and pb.status == "QUOTED" and pb.totalPrice then
+                    GameTooltip:AddDoubleLine("Live AH Stack:", AM.Core.FormatGold(pb.totalPrice) .. " (" .. AM.Core.FormatQty(pb.avail or 0) .. " listed)", 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+                elseif item.stackPrice then
+                    GameTooltip:AddDoubleLine("Est. AH Stack:", AM.Core.FormatGold(item.stackPrice), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+                end
+                if item.vendorStack then
+                    local vc = item.vendorTrap and { 0.96, 0.62, 0.04 } or { 0.20, 0.83, 0.60 }
+                    GameTooltip:AddDoubleLine("Innkeeper Stack:", AM.Core.FormatGold(item.vendorStack), 0.85, 0.90, 0.95, vc[1], vc[2], vc[3])
+                    if item.vendorTrap and item.stackPrice then
+                        GameTooltip:AddLine(string.format("Warning: AH is +%s pricier than an Innkeeper!", AM.Core.FormatGold(item.stackPrice - item.vendorStack, true)), 0.96, 0.62, 0.04, true)
+                    end
+                end
+                GameTooltip:AddLine("Click row for chart · Quote xN for live total, then click AH to open in WoW's Auction House.", 0.55, 0.65, 0.75, true)
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r:SetScript("OnClick", function()
+                if p._alertPop then p._alertPop:Hide() end
+                if AM.Core and AM.Core.SeedHistoryFromRealmStats then
+                    AM.Core.SeedHistoryFromRealmStats(item.id)
+                end
+                state.selectedKey = item.id
+                state.marketLens = "BUY"
+                UI.Refresh()
+            end)
+            r:Show()
+        end
+        p._wlContent:SetHeight(math.max(1, #essList * (rowH + 4)))
+    else
+        for i, entry in ipairs(wl) do
+            local r = p._wlRows[i]
+            if not r then
+                r = CreateFrame("Button", nil, p._wlContent, "BackdropTemplate")
+                r:SetSize(wlW, 38)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(22, 22)
+                r._ico:SetPoint("LEFT", 5, 0)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 6, 2)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -56, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetHeight(14)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._price = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._price:SetPoint("BOTTOMLEFT", r._ico, "BOTTOMRIGHT", 6, -2)
+                r._price:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._price:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._badge = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._badge:SetPoint("TOPRIGHT", -22, -5)
+                r._badge:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+                r._del = CreateFrame("Button", nil, r)
+                r._del:SetSize(16, 16)
+                r._del:SetPoint("TOPRIGHT", -3, -3)
+                local dt = r._del:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                dt:SetPoint("CENTER")
+                dt:SetTextColor(0.6, 0.35, 0.35, 0.9)
+                dt:SetText("×")
+                r._find = makeButton(r, "Find", 38, 15, nil)
+                r._find:SetPoint("BOTTOMRIGHT", -4, 3)
+                r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                p._wlRows[i] = r
+            end
+
+            local hist = AM.Core.GetHistory(entry.id)
+            local an = AM.Stats.Analyze(hist, horizon, minSamples)
+            local isSel = (state.selectedKey == entry.id)
+            local ahOpenNow = AM.Scanner and AM.Scanner.GetStatus().ahOpen
+
+            r:SetSize(wlW, 38)
+            styleBox(r, isSel and COLORS.panelHi or COLORS.bg, isSel and COLORS.cyan or COLORS.border)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 41)
+            r._ico:SetTexture(entry.icon or AM.Core.GetItemIcon(entry.id))
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(entry.name or ("Item #" .. entry.id))
+            r._price:SetText(an.current and AM.Core.FormatGold(an.current, true) or "unscanned")
+            local isBuyLens = (state.marketLens == "BUY")
+            local effTgt = AM.Core.GetEffectiveWatchTarget(entry, an.median)
+            local hitTarget = (effTgt and effTgt > 0 and an.current and an.current > 0 and an.current <= effTgt)
+            local bc = hitTarget and COLORS.amber or (isBuyLens and (an.buyColor or an.color) or an.color)
+            local bTxt = hitTarget and "DEAL!" or (isBuyLens and (an.buyCode or an.verdictCode) or (an.isBait and "BAIT" or an.verdictCode))
+            r._badge:SetTextColor(bc[1], bc[2], bc[3], 1)
+            r._badge:SetText(bTxt)
+            r:SetScript("OnClick", function()
+                if p._alertPop then p._alertPop:Hide() end
+                state.selectedKey = entry.id
+                UI.Refresh()
+            end)
+            r._del:SetScript("OnClick", function() AM.Core.RemoveWatchItem(entry.id) end)
+            r._find:SetActive(ahOpenNow)
+            r._find:SetScript("OnClick", function()
+                local nm = entry.name
+                if nm and nm ~= "" and AM.Core and AM.Core.SearchAHItem then
+                    local ok, msg = AM.Core.SearchAHItem(nm)
+                    if not ok and msg then
+                        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+                    end
+                end
+            end)
+            r:Show()
+        end
+        p._wlContent:SetHeight(math.max(1, #wl * 41))
+    end
+
+    local isIndex = (state.selectedKey == AM.INDEX_KEY)
+    local hist = AM.Core.GetHistory(state.selectedKey)
+    local an = AM.Stats.Analyze(hist, horizon, minSamples)
+    p._lastAnalysis = an
+
+    if isIndex then
+        p._selectedItemName = nil
+        p._itemIcon:SetTexture(133784)
+        p._itemTitle:SetText("Gathering Basket Index (Base 100)")
+        p._itemSub:SetText(an.current and string.format("Index: %.1f  ·  %d composite points  ·  Equal-weighted watchlist", an.current, an.nTotal) or "Track items & scan AH to build your basket index")
+        if p._alertBtn then p._alertBtn:Hide() end
+        if p._findBtn then p._findBtn:Hide() end
+        if p._alertPop then p._alertPop:Hide() end
+    else
+        local entry = AM.region.watchlist[state.selectedKey]
+        local essItem = essByID[state.selectedKey]
+        local flipItem = flipByID[state.selectedKey]
+        local deItem = deByID[state.selectedKey]
+        local cName, _, _, cIcon
+        if (not entry) and AM.Core and AM.Core.GetCachedItemBasic then
+            cName, _, _, cIcon = AM.Core.GetCachedItemBasic(state.selectedKey)
+        end
+        local dispName = (entry and entry.name) or (essItem and essItem.name) or (flipItem and flipItem.name) or (deItem and deItem.name) or cName or ("Item #" .. tostring(state.selectedKey))
+        p._selectedItemName = dispName
+        p._itemIcon:SetTexture((entry and entry.icon) or (essItem and essItem.icon) or (flipItem and flipItem.icon) or (deItem and deItem.icon) or cIcon or AM.Core.GetItemIcon(state.selectedKey))
+        p._itemTitle:SetText(dispName)
+        local curStr = an.current and AM.Core.FormatGold(an.current) or "--"
+        local qtyStr = an.supplyCur and (AM.Core.FormatQty(an.supplyCur) .. " listed") or "no scans yet"
+        p._itemSub:SetText(string.format("Cheapest AH: %s   ·   %s   ·   ID %d", curStr, qtyStr, state.selectedKey))
+        if p._findBtn then
+            p._findBtn:Show()
+            p._findBtn:SetActive(AM.Scanner and AM.Scanner.GetStatus().ahOpen)
+        end
+        if p._alertBtn then
+            p._alertBtn:Show()
+            local effTgt, tgtLbl = AM.Core.GetEffectiveWatchTarget(entry, an.median)
+            if tgtLbl then
+                local hit = (effTgt and effTgt > 0 and an.current and an.current > 0 and an.current <= effTgt)
+                p._alertBtn._label:SetText((hit and "DEAL <= " or "Alert <= ") .. tgtLbl)
+                p._alertBtn:SetActive(true)
+                if hit then
+                    p._alertBtn:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+                    p._alertBtn._label:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+                end
+            else
+                p._alertBtn._label:SetText("+ Deal Alert")
+                p._alertBtn:SetActive(false)
+            end
+        end
+        if state.openAlertPopupOnRefresh and p._alertPop and p._alertBtn then
+            state.openAlertPopupOnRefresh = false
+            local prefill = ""
+            if entry and type(entry.targetPct) == "number" and entry.targetPct < 0 then
+                prefill = string.format("%.0f%%", entry.targetPct)
+            elseif entry and entry.targetBuy and entry.targetBuy > 0 then
+                prefill = AM.Core.FormatGold(entry.targetBuy)
+            end
+            p._alertPop._box:SetText(prefill)
+            p._alertPop:ClearAllPoints()
+            p._alertPop:SetPoint("TOPRIGHT", p._alertBtn, "BOTTOMRIGHT", 0, -4)
+            p._alertPop:Show()
+            p._alertPop._box:SetFocus()
+        end
+    end
+
+    if p._buyLensBtn then p._buyLensBtn:SetActive(state.marketLens == "BUY") end
+    if p._sellLensBtn then p._sellLensBtn:SetActive(state.marketLens == "SELL") end
+    local isBuyLens = (state.marketLens == "BUY") and (not isIndex)
+    local vColor = isBuyLens and (an.buyColor or an.color) or an.color
+    local vText = isBuyLens and (an.buyVerdict or an.verdict) or an.verdict
+    local tgtSuffix = (not isIndex and an.buyTarget) and ("  ·  Bargain Target: " .. AM.Core.FormatGold(an.buyTarget, true)) or ""
+    p._baroVerdict:SetTextColor(vColor[1], vColor[2], vColor[3], 1)
+    p._baroVerdict:SetText((not isBuyLens and an.isBait) and (vText .. "  |cfff59e0b[BAIT LISTING DETECTED]|r") or vText)
+    p._baroReceipt:SetText((an.receipt or "") .. tgtSuffix)
+    p._baro:SetBackdropBorderColor(vColor[1], vColor[2], vColor[3], 0.65)
+
+    if an.median then
+        local fmtV = isIndex and function(v) return string.format("%.1f", v) end or function(v) return AM.Core.FormatGold(v, true) end
+        p._cards[1]._val:SetText(string.format("Low:     %s\nTypical: %s\nHigh:    %s", fmtV(an.p10), fmtV(an.median), fmtV(an.p90)))
+    else
+        p._cards[1]._val:SetText("Awaiting scans")
+    end
+
+    if isIndex then
+        p._cards[2]._val:SetText("Composite index\nacross tracked\nitems")
+        local lp = AM.region.macroPulses and AM.region.macroPulses[#AM.region.macroPulses]
+        if lp then
+            p._cards[3]._val:SetText(string.format("Realm AH:\n%s listings\n%s items", AM.Core.FormatQty(lp.auctions), AM.Core.FormatQty(lp.items)))
+        else
+            p._cards[3]._val:SetText("Run FULL AH\nfor realm-wide\nvolume pulse")
+        end
+    elseif an.latest then
+        local vel = AM.Stats and AM.Stats.GetSupplyVelocity and AM.Stats.GetSupplyVelocity(state.selectedKey)
+        local burnStr = ""
+        if vel and vel.tier then
+            local bHex = (vel.tier == "FAST") and "|cff34d399" or ((vel.tier == "MED") and "|cff38bdf8" or "|cfff59e0b")
+            burnStr = " · Burn: " .. bHex .. vel.tier .. "|r"
+        end
+        p._cards[2]._val:SetText(string.format("Mid Book: %s\nNear Floor: %s\nDepth: %s%s",
+            AM.Core.FormatGold(an.latest.med or an.latest.min, true),
+            AM.Core.FormatQty(an.latest.top5Qty or 0),
+            an.liquidity or "THIN",
+            burnStr))
+        local sr = an.supplyRatio and string.format("%.2fx typical", an.supplyRatio) or "--"
+        local vol = an.volPct and string.format("Swing: %.0f%%", an.volPct) or "Swing: --"
+        p._cards[3]._val:SetText(string.format("Listed: %s\n%s\n%s", AM.Core.FormatQty(an.supplyCur), sr, vol))
+    else
+        p._cards[2]._val:SetText("Awaiting scans")
+        p._cards[3]._val:SetText("Awaiting scans")
+    end
+
+    local tideLines = {}
+    if an.bestTod then
+        table.insert(tideLines, string.format("Peak: |cff34d399%s|r (%+.0f%%)", an.bestTod, an.bestTodDelta or 0))
+        table.insert(tideLines, string.format("Dip:  |cff38bdf8%s|r (%+.0f%%)", an.worstTod or "--", an.worstTodDelta or 0))
+    else
+        table.insert(tideLines, string.format("Tide: cal (%d/2 blk)", an.todQualified or 0))
+    end
+    if an.bestDay then
+        table.insert(tideLines, string.format("Day: %s%+.0f%%/%s%+.0f%%",
+            an.bestDay, an.bestDayDelta or 0, an.worstDay or "--", an.worstDayDelta or 0))
+    else
+        table.insert(tideLines, string.format("Day:  cal (%d/4 days)", an.distinctDays or 0))
+    end
+    p._cards[4]._val:SetText(table.concat(tideLines, "\n"))
+
+    p._chart:SetData(an, isIndex)
+end
+
+
+UI.RegisterTab("MARKET", buildMarketTab, refreshMarket)

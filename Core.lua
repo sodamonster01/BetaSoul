@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "1.9.1"
+AM.VERSION = "2.0.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -960,8 +960,8 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         print("|cff38bdf8[Azeroth Meteorology]|r Minimap button " .. (AM.settings.showMinimap and "SHOWN" or "HIDDEN"))
         AM.Notify("MINIMAP_TOGGLE")
     elseif cmd == "nodetest" or cmd == "nodes" then
-        if AM.MobLoot and AM.MobLoot.ToggleNodeMapPreview then
-            AM.MobLoot.ToggleNodeMapPreview()
+        if AM.NodeMap and AM.NodeMap.TogglePreview then
+            AM.NodeMap.TogglePreview()
         end
     elseif cmd == "help" then
         print("|cff38bdf8[Azeroth Meteorology]|r Commands:")

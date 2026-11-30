@@ -1,13 +1,14 @@
 ## Interface: 16001
 ## Title: Azeroth Meteorology
-## Notes: EVE-style local macro-economy observatory, Raw vs Smelted Craft Profit, Mob & Node EV, Farm G/hr, Gear Finder, Tooltips, Sell terminal, Logistics, Analytics, Ledger & Orders for WoW: Forever.
+## Notes: EVE-style local macro-economy observatory, Raw vs Smelted Craft Profit, Mob & Node EV, World Map Nodes, DE Snipe, Farm G/hr, Gear Finder, Tooltips, Sell terminal, Logistics, Analytics, Ledger & Orders for WoW: Forever.
 ## Author: Vaehl & Gemini
-## Version: 1.9.1
+## Version: 2.0.0
 ## SavedVariables: AzerothMeteorologyDB
 
 Core.lua
 Stats.lua
 MobLoot.lua
+NodeMap.lua
 CraftProfit.lua
 Tooltips.lua
 Gear.lua
@@ -16,3 +17,7 @@ Ledger.lua
 Logistics.lua
 Chart.lua
 UI.lua
+UI_Market.lua
+UI_Trade.lua
+UI_Empire.lua
+UI_Gear.lua
