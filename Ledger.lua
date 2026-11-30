@@ -24,15 +24,20 @@ local function parseSubjectItem(raw)
     return raw, 1
 end
 
-local function makeMailKey(charKey, kind, itemName, count, amount, daysLeft)
-    -- Quantize daysLeft to 0.1 day (~2.4h) so slight tick drift during same session does not duplicate
-    local dBucket = math.floor((daysLeft or 0) * 10 + 0.5)
-    return string.format("%s|%s|%s|%d|%d|%d",
+local function makeMailKey(charKey, kind, itemName, count, amount, daysLeft, party, ordinal)
+    -- Constant 5-minute expiry bucket (time() + daysLeft*86400 never drifts across mailbox re-opens)
+    local expBucket = math.floor((time() + ((daysLeft or 0) * 86400)) / 300 + 0.5)
+    local pStr = (type(party) == "string" and party ~= "") and party or ""
+    local base = string.format("%s|%s|%s|%d|%d|%d|%s",
         charKey, kind, tostring(itemName or ""), tonumber(count) or 1,
-        tonumber(amount) or 0, dBucket)
+        tonumber(amount) or 0, expBucket, pStr)
+    if ordinal and ordinal > 1 then
+        return base .. "#" .. tostring(ordinal)
+    end
+    return base
 end
 
-function Ledger.RecordMailIndex(i)
+function Ledger.RecordMailIndex(i, passCounts)
     if not AM.region or not i or not GetInboxHeaderInfo then return false end
     local _, _, sender, subject, money, _, daysLeft = GetInboxHeaderInfo(i)
     local invType, itemName, playerName, bid, buyout, deposit, consignment, _, _, _, count, commerceAuction
@@ -157,7 +162,13 @@ function Ledger.RecordMailIndex(i)
         itemName, qty = parseSubjectItem(raw)
     end
 
-    local key = makeMailKey(charKey, kind, itemName, qty, (kind == "SALE") and net or gross, daysLeft)
+    local baseKey = makeMailKey(charKey, kind, itemName, qty, (kind == "SALE") and net or gross, daysLeft, party, 1)
+    local ord = 1
+    if type(passCounts) == "table" then
+        ord = (passCounts[baseKey] or 0) + 1
+        passCounts[baseKey] = ord
+    end
+    local key = (ord > 1) and (baseKey .. "#" .. tostring(ord)) or baseKey
     if seen[key] then return false end
 
     local now = time()
@@ -291,14 +302,53 @@ function Ledger.GetPurchaseBasis(itemID, itemName)
     return nil
 end
 
+function Ledger.GetDESnipeSummary()
+    local out = {
+        snipeCount = 0,
+        snipeSpent = 0,
+        snipeRecovered = 0,
+        snipeProfit = 0,
+        snipeRoiPct = 0,
+        dropCount = 0,
+        dropBonus = 0,
+        recent = {},
+    }
+    if not AM.region or type(AM.region.deLedger) ~= "table" then return out end
+    local list = AM.region.deLedger
+    for i = 1, #list do
+        local e = list[i]
+        if type(e) == "table" then
+            if e.kind == "SNIPE" then
+                out.snipeCount = out.snipeCount + 1
+                out.snipeSpent = out.snipeSpent + (e.cost or 0)
+                out.snipeRecovered = out.snipeRecovered + (e.matVal or 0)
+                out.snipeProfit = out.snipeProfit + (e.profit or 0)
+            elseif e.kind == "DROP" then
+                out.dropCount = out.dropCount + 1
+                out.dropBonus = out.dropBonus + (e.profit or 0)
+            end
+        end
+    end
+    if out.snipeSpent > 0 then
+        out.snipeRoiPct = (out.snipeProfit / out.snipeSpent) * 100
+    end
+    for i = #list, math.max(1, #list - 7), -1 do
+        if type(list[i]) == "table" then
+            table.insert(out.recent, list[i])
+        end
+    end
+    return out
+end
+
 function Ledger.ScanMailbox()
     if not AM.region or not GetInboxNumItems then return end
     local numItems = GetInboxNumItems() or 0
     if numItems == 0 then return end
 
     local added = 0
+    local passCounts = {}
     for i = 1, numItems do
-        if Ledger.RecordMailIndex(i) then
+        if Ledger.RecordMailIndex(i, passCounts) then
             added = added + 1
         end
     end

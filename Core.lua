@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "1.8.0"
+AM.VERSION = "1.9.1"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -234,6 +234,7 @@ function Core.InitDB()
     if s.minFloorPct == nil then s.minFloorPct = 60 end
     if type(s.ignoredSell) ~= "table" then s.ignoredSell = {} end
     if type(s.bankAlt) ~= "string" then s.bankAlt = "" end
+    if type(s.nodeMapMode) ~= "string" then s.nodeMapMode = "ALL" end
     if s.showMinimap == nil then s.showMinimap = true end
     if type(s.minimapAngle) ~= "number" then s.minimapAngle = 115 end
     if type(s.window) ~= "table" then
@@ -245,6 +246,12 @@ function Core.InitDB()
     end
     if type(db.itemCache) ~= "table" then
         db.itemCache = {}
+    end
+    if type(db.deLog) ~= "table" then
+        db.deLog = {}
+    end
+    if type(db.nonDE) ~= "table" then
+        db.nonDE = {}
     end
     local rk = Core.GetMarketKey()
     if type(db.regions[rk]) ~= "table" then
@@ -270,11 +277,13 @@ function Core.InitDB()
     if type(r.ownedOrders) ~= "table" then r.ownedOrders = {} end
     if type(r.mobLoot) ~= "table" then r.mobLoot = {} end
     if type(r.nodeLoot) ~= "table" then r.nodeLoot = {} end
+    if type(r.nodePins) ~= "table" then r.nodePins = {} end
     if type(r.farmSessions) ~= "table" then r.farmSessions = {} end
     if type(r.purchaseBasis) ~= "table" then r.purchaseBasis = {} end
     if type(r.wallets) ~= "table" then r.wallets = {} end
     if type(r.wealthHistory) ~= "table" then r.wealthHistory = {} end
     if type(r.characters) ~= "table" then r.characters = {} end
+    if type(r.deLedger) ~= "table" then r.deLedger = {} end
 
     AM.db = db
     AM.region = r
@@ -950,12 +959,17 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         AM.settings.showMinimap = not AM.settings.showMinimap
         print("|cff38bdf8[Azeroth Meteorology]|r Minimap button " .. (AM.settings.showMinimap and "SHOWN" or "HIDDEN"))
         AM.Notify("MINIMAP_TOGGLE")
+    elseif cmd == "nodetest" or cmd == "nodes" then
+        if AM.MobLoot and AM.MobLoot.ToggleNodeMapPreview then
+            AM.MobLoot.ToggleNodeMapPreview()
+        end
     elseif cmd == "help" then
         print("|cff38bdf8[Azeroth Meteorology]|r Commands:")
         print("  /am — toggle market observatory window")
         print("  /am gear — open Gear Upgrade Finder")
         print("  /am keep [itemLink] — open Keepers or lock/unlock an item")
         print("  /am farm — start or stop & save a Farm G/hr session")
+        print("  /am nodetest — preview Mining/Herb pins on World Map (M)")
         print("  /am bankalt <Name> — set bank alt for Mail Dumper")
         print("  /am minimap — toggle minimap ring button")
         print("  /am tooltips — toggle hover market tooltips")
@@ -1136,3 +1150,244 @@ function Core.SearchAHItem(itemName)
     end
     return false, "Unable to trigger AH search."
 end
+
+-- =========================================================================
+-- PASSIVE DISENCHANT YIELD LOGGER (Zero CLEU; auto-calibrates Forever DE)
+-- =========================================================================
+local DISENCHANT_SPELL_ID = 13262
+local pendingDE = nil
+
+local function snapshotDisenchantableBags()
+    local items = {}
+    local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or 4)
+    for bag = 0, maxBag do
+        local slots = (C_Container and C_Container.GetContainerNumSlots(bag)) or 0
+        for slot = 1, slots do
+            local itemID = C_Container.GetContainerItemID(bag, slot)
+            if itemID then
+                local link = C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot) or nil
+                local fullName, _, quality, ilvl, _, _, _, _, equipLoc, _, sellPrice, classID = Core.GetItemInfo(link or itemID)
+                if (quality == 2 or quality == 3 or quality == 4) and (classID == 2 or classID == 4) and equipLoc ~= "INVTYPE_BAG" then
+                    local disp = (type(fullName) == "string" and fullName ~= "") and fullName or ("Item #" .. itemID)
+                    local key = tostring(itemID) .. "|" .. disp
+                    local rec = items[key]
+                    if not rec then
+                        items[key] = {
+                            id = itemID,
+                            name = disp,
+                            quality = quality,
+                            ilvl = ilvl,
+                            classID = classID,
+                            sellPrice = sellPrice or 0,
+                            count = 1,
+                        }
+                    else
+                        rec.count = rec.count + 1
+                    end
+                end
+            end
+        end
+    end
+    return items
+end
+
+local function flushPendingDE()
+    local p = pendingDE
+    if not p or p.flushed then return end
+    p.flushed = true
+    pendingDE = nil
+    if not AM.db or type(AM.db.deLog) ~= "table" then return end
+    if not p.looted or next(p.looted) == nil then return end
+
+    local after = snapshotDisenchantableBags()
+    local vanishedRec, vanishedCount = nil, 0
+    for key, beforeRec in pairs(p.snap or {}) do
+        local afterCnt = (after[key] and after[key].count) or 0
+        local diff = (beforeRec.count or 0) - afterCnt
+        if diff > 0 then
+            vanishedRec = beforeRec
+            vanishedCount = vanishedCount + diff
+        end
+    end
+    if vanishedCount ~= 1 or not vanishedRec then return end
+
+    local vanishedID = vanishedRec.id
+    Core.CacheItemMeta(vanishedID)
+    local baseName, _, quality, ilvl, _, _, _, _, _, _, sellPrice, classID = Core.GetItemInfo(vanishedID)
+    local c = AM.db.itemCache and AM.db.itemCache[vanishedID]
+    quality = vanishedRec.quality or quality or (c and c.q)
+    ilvl = (vanishedRec.ilvl and vanishedRec.ilvl > 0) and vanishedRec.ilvl or ((ilvl and ilvl > 0) and ilvl or (c and c.il))
+    classID = vanishedRec.classID or classID or (c and c.cl)
+    sellPrice = (vanishedRec.sellPrice and vanishedRec.sellPrice > 0) and vanishedRec.sellPrice or (sellPrice or (c and c.sp) or 0)
+    local fullName = (vanishedRec.name and vanishedRec.name ~= "") and vanishedRec.name or (baseName or (c and c.n) or ("Item #" .. vanishedID))
+
+    if not AM.Stats or not AM.Stats.GetDisenchantBucket then return end
+    local bucketKey, lo, hi, kind = AM.Stats.GetDisenchantBucket(quality, classID, ilvl)
+    if not bucketKey then return end
+
+    local rec = AM.db.deLog[bucketKey]
+    if type(rec) ~= "table" then
+        rec = { casts = 0, mats = {} }
+        AM.db.deLog[bucketKey] = rec
+    end
+    rec.casts = (rec.casts or 0) + 1
+    if type(rec.mats) ~= "table" then rec.mats = {} end
+
+    local parts = {}
+    local matNetVal = 0
+    local matsSummary = {}
+    for matID, qty in pairs(p.looted) do
+        if type(matID) == "number" and qty and qty > 0 then
+            Core.CacheItemMeta(matID)
+            rec.mats[matID] = (rec.mats[matID] or 0) + qty
+            local mn = Core.GetItemInfo(matID) or ("Item #" .. matID)
+            local mp = Core.GetBestKnownPrice(matID) or 0
+            if mp > 0 then
+                matNetVal = matNetVal + math.floor((mp * qty * 0.95) + 0.5)
+            end
+            table.insert(parts, string.format("%s x%d", mn, qty))
+            table.insert(matsSummary, { id = matID, name = mn, qty = qty, unitPrice = mp })
+        end
+    end
+
+    -- Track DE Sniping P&L in AM.region.deLedger (matches AH open-lot buy cost via Ledger.ConsumePurchaseBasis)
+    local pnlMsg = ""
+    if AM.region and type(AM.region.deLedger) == "table" and matNetVal > 0 then
+        local costBasis, snipeProfit = nil, nil
+        if AM.Ledger and AM.Ledger.ConsumePurchaseBasis then
+            costBasis, snipeProfit = AM.Ledger.ConsumePurchaseBasis(vanishedID, fullName, 1, matNetVal)
+            if (not costBasis) and baseName and baseName ~= fullName then
+                costBasis, snipeProfit = AM.Ledger.ConsumePurchaseBasis(nil, baseName, 1, matNetVal)
+            end
+            -- Prefix fallback if auction invoice had a random suffix ("Item of the ...") not on baseName
+            if (not costBasis) and type(AM.region.purchaseBasis) == "table" and baseName and baseName ~= "" then
+                local prefix = baseName:lower() .. " of "
+                for pbKey, pbRec in pairs(AM.region.purchaseBasis) do
+                    if type(pbKey) == "string" and type(pbRec) == "table" and (pbRec.openQty or 0) > 0 and pbKey:sub(1, #prefix) == prefix then
+                        costBasis, snipeProfit = AM.Ledger.ConsumePurchaseBasis(nil, pbKey, 1, matNetVal)
+                        if costBasis then break end
+                    end
+                end
+            end
+        end
+
+        local charName = (AM.Ledger and AM.Ledger.GetCharKey) and AM.Ledger.GetCharKey() or (UnitName and UnitName("player") or "Player")
+        if costBasis and costBasis > 0 then
+            local profit = snipeProfit or (matNetVal - costBasis)
+            table.insert(AM.region.deLedger, {
+                t = time(),
+                char = charName,
+                kind = "SNIPE",
+                itemID = vanishedID,
+                name = fullName,
+                cost = costBasis,
+                matVal = matNetVal,
+                profit = profit,
+                mats = matsSummary,
+            })
+            local sign = profit >= 0 and "+" or ""
+            local pHex = profit >= 0 and "|cff34d399" or "|cfff87171"
+            pnlMsg = string.format(" · Snipe: %s%s%s|r |cff64748b(paid %s -> net %s)|r",
+                pHex, sign, Core.FormatGold(profit, true), Core.FormatGold(costBasis, true), Core.FormatGold(matNetVal, true))
+        else
+            local dropProfit = matNetVal - (sellPrice or 0)
+            table.insert(AM.region.deLedger, {
+                t = time(),
+                char = charName,
+                kind = "DROP",
+                itemID = vanishedID,
+                name = fullName,
+                cost = sellPrice or 0,
+                matVal = matNetVal,
+                profit = dropProfit,
+                mats = matsSummary,
+            })
+        end
+        while #AM.region.deLedger > 300 do
+            table.remove(AM.region.deLedger, 1)
+        end
+    end
+
+    if #parts > 0 then
+        print(string.format("|cff38bdf8[AzMet DE]|r Logged %s (ilvl %d %s) -> %s%s |cff64748b(bucket %d-%d, n=%d)|r",
+            fullName, ilvl or 0, kind or "Gear", table.concat(parts, ", "), pnlMsg, lo or 0, hi or 0, rec.casts))
+        AM.Notify("SELL_REFRESH")
+        AM.Notify("ASSETS_UPDATED")
+    end
+end
+
+local deEvFrame = CreateFrame("Frame")
+deEvFrame:RegisterEvent("UNIT_SPELLCAST_START")
+deEvFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+deEvFrame:RegisterEvent("CHAT_MSG_LOOT")
+deEvFrame:RegisterEvent("UI_ERROR_MESSAGE")
+deEvFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
+    if event == "UI_ERROR_MESSAGE" then
+        local errMsg = (type(arg2) == "string") and arg2 or ((type(arg1) == "string") and arg1 or "")
+        local low = errMsg:lower()
+        if low:find("cannot be disenchanted", 1, true) or low:find("can't be disenchanted", 1, true) then
+            if AM.db and type(AM.db.nonDE) == "table" and GameTooltip and GameTooltip.GetItem then
+                local ok, nm, link = pcall(GameTooltip.GetItem, GameTooltip)
+                if ok and (not (issecretvalue and issecretvalue(link))) and type(link) == "string" then
+                    local iid = tonumber(link:match("item:(%d+)"))
+                    if iid and iid > 0 and not AM.db.nonDE[iid] then
+                        AM.db.nonDE[iid] = true
+                        print("|cff38bdf8[AzMet DE]|r Marked " .. tostring(nm or ("Item #" .. iid)) .. " as non-disenchantable (hidden from DE Snipe).")
+                        AM.Notify("SELL_REFRESH")
+                    end
+                end
+            end
+        end
+    elseif event == "UNIT_SPELLCAST_START" then
+        if arg1 == "player" then
+            local sid = tonumber(arg3)
+            local isDE = (sid == DISENCHANT_SPELL_ID)
+            if not isDE and UnitCastingInfo then
+                local ok, sName = pcall(UnitCastingInfo, "player")
+                if ok and sName == "Disenchant" then isDE = true end
+            end
+            if isDE then
+                -- Flush previous chain-cast DE immediately before taking the next bag snapshot
+                if pendingDE and (not pendingDE.flushed) and pendingDE.looted and next(pendingDE.looted) ~= nil then
+                    flushPendingDE()
+                end
+                pendingDE = { t = GetTime(), snap = snapshotDisenchantableBags(), looted = {}, started = true, flushed = false, flushScheduled = false }
+            end
+        end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if arg1 == "player" then
+            local sid = tonumber(arg3)
+            if sid == DISENCHANT_SPELL_ID or (pendingDE and pendingDE.started and (GetTime() - pendingDE.t) <= 4.0) then
+                if not pendingDE or pendingDE.flushed then
+                    pendingDE = { t = GetTime(), snap = snapshotDisenchantableBags(), looted = {}, started = false, flushed = false, flushScheduled = false }
+                end
+                pendingDE.t = GetTime()
+                local targetP = pendingDE
+                C_Timer.After(1.6, function()
+                    if pendingDE == targetP and not targetP.flushed then
+                        flushPendingDE()
+                    end
+                end)
+            end
+        end
+    elseif event == "CHAT_MSG_LOOT" then
+        if pendingDE and (not pendingDE.flushed) and (GetTime() - pendingDE.t) <= 3.0 and type(arg1) == "string" then
+            if arg1:find("^You receive loot:") or arg1:find("^You receive item:") then
+                local matID = tonumber(arg1:match("Hitem:(%d+)"))
+                local qty = tonumber(arg1:match("|h|r%s*x(%d+)")) or 1
+                if matID and matID > 0 then
+                    pendingDE.looted[matID] = (pendingDE.looted[matID] or 0) + qty
+                    if not pendingDE.flushScheduled then
+                        pendingDE.flushScheduled = true
+                        local targetP = pendingDE
+                        C_Timer.After(0.35, function()
+                            if pendingDE == targetP and not targetP.flushed then
+                                flushPendingDE()
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+    end
+end)

@@ -1,14 +1,14 @@
-# Azeroth Meteorology — HANDOFF (v1.8.0)
+# Azeroth Meteorology — HANDOFF (v1.9.1)
 
 **Target Client:** World of Warcraft: Forever (`1.60.1`, `## Interface: 16001`)  
 **Live Workspace Path:** `World of Warcraft/_forever_/Interface/AddOns/AzerothMeteorology/`  
 **SavedVariables:** `AzerothMeteorologyDB` (account-wide, region/realm/faction keyed)  
-**Footprint:** 11 hand-built Lua modules (11,304 lines) + `Bindings.xml`, zero external libraries (no Ace3 / LibStub / LibDBIcon). Zero Lua runtime errors across live field testing.
+**Footprint:** 11 hand-built Lua modules (12,824 lines) + `Bindings.xml`, zero external libraries (no Ace3 / LibStub / LibDBIcon). Zero Lua runtime errors across live field testing.
 
 ---
 
 ## Collaborator & Design Ethos (Read First)
-- **User:** Vaehl (experienced AI collaborator; runs **Vigil**, a Level 34+ Shockadin Paladin with **Skinning + Mining**, and bank alt **Nymira**).
+- **User:** Vaehl (experienced AI collaborator; runs **Vigil Andorhal**, Level 36 Shockadin Paladin with **Skinning + Mining**, and **Nymira**, Level 5 Priest Bank Alt + uncapped **Enchanting** disenchanting mule).
 - **Working Style:** Exhaustive honesty, direct pushback encouraged, zero flattery/hype, receipts over guesses, pull-only UI, explicit uncertainty calibration (`Calibrating (N/10)` rather than pretending thin data is truth).
 - **Important:** Never add automated buying/sniping without manual hardware clicks (ToS violation), never add background full-AH loops on UI refresh (tanks FPS), and keep `HANDOFF.md` updated after major milestones.
 
@@ -44,6 +44,8 @@
 - **No third-party `StartCommoditiesPurchase` / `ConfirmCommoditiesPurchase` calls** — WoW: Forever 1.60.1 blocks addon-initiated commodity buyouts (`Interface action failed because of an AddOn`). Use `SendSearchQuery` for exact live stack quotes and `Core.SearchAHItem` to pull the item up in Blizzard's own Auction House pane.
 - **Log commodity `BUY` at AH purchase, not mailbox** — WoW: Forever 1.60.1 `GetInboxInvoiceInfo` returns bogus `qty`/`1c` values on `commerceAuction` buyer mails and re-fires mid-loot; always record commodity buys directly from `ConfirmCommoditiesPurchase` + wallet deduction and skip `commerceAuction` buyer mails in `RecordMailIndex`.
 - **Always validate Lua syntax before `/reload`** — check for unclosed single-line strings (never put raw newlines inside `"..."`), balanced `()` / `{}` / `[]`, and balanced Lua block keywords (`function`/`if`/`for`/`while`/`repeat` vs `end`/`until`).
+- **World Map Canvas `FrameLevel >= 2500`** — on WoW: Forever 1.60.1 (`12.x` engine), explored subzone overlay patches draw around `FrameLevel ~2000`. Always set custom `WorldMapFrame:GetCanvas()` pin overlays and pin buttons to `FrameLevel 2500+` so pins never disappear under explored zone tiles, and anchor toolbars to `WorldMapFrame.ScrollContainer` so they stay unzoomed.
+- **Uncapped Enchanting Disenchanting on Forever 1.60.1** — Character Level 5 + Enchanting skill 1 can disenchant any item up through endgame using Classic 1.12 `ilvl` brackets (confirmed live on Nymira). Crafted Enchanting wands (`11287`/`11288`/`11289`/`11290`/`217287`) are non-disenchantable.
 
 ---
 
@@ -93,6 +95,19 @@
   - `MobLoot.lua` + `Tooltips.lua` + `UI.lua`: Added permanent calibrated (`n >= 10`, gated at `>= 3` calibrated mobs) bounty ranking (`MobLoot.GetCalibratedRank`): **`* AZEROTH'S MOST WANTED (#1 / N)`** in gold, `HIGH BOUNTY` (top 25%), `Bounty Rank`, and `Low Bounty` on mob hover tooltips, plus a gold `[MOST WANTED]` badge & border in `LEDGER -> MOB EV`.
   - `Stats.lua` + `Tooltips.lua`: Renamed item tooltip `AH Floor:` -> **`Cheapest AH:`** and added **`Seen Range: Low - High`** directly under `Typical Price`.
   - `Ledger.lua`: Hardened commodity buyer mail exclusion (skips all stackable/`qty > 1` buyer mails even when Forever leaves `commerceAuction` nil, blocking `1c/ea` `You Paid:` corruption), skipped empty post-loot seller mails to prevent duplicate `SALE` rows missing refunded deposits, and added one-time `ledgerCleanV171` migration + flip-basis rebuild.
+- **v1.8.1 (Supply Burn Rate / Velocity):**
+  - `Stats.lua` + `Tooltips.lua` + `UI.lua`: Added empirical **Supply Burn Rate / Velocity** (`Stats.GetSupplyVelocity`: measures real stock drawdowns across consecutive scans, calibrated to live realm quartiles — `FAST` >= 11%/scan or >= 150u/scan @ >= 5%, `MED` >= 4.5%/scan, `SLOW` < 4.5%/scan; gated on `medQty >= 5` & `avgDropUnits >= 1` so single-listing gear never fakes fast burn) surfaced on `MARKET -> FLIPPER` cards + hover receipts, on the `MARKET` `MARKET DEPTH` card (`Depth: HIGH · Burn: FAST`), and on item hover tooltips (`Supply Burn: FAST · 12%/scan · ~188u`).
+- **v1.9.0 (Disenchant Valuation, Forever Auto-Calibration & `DE SNIPE`):**
+  - Confirmed live on Nymira (Level 5 / Enchanting 1): WoW: Forever disenchanting has **no skill cap** and matches the Classic 1.12 `ilvl` DE table (`ilvl 36` green armor -> `Vision Dust`).
+  - `Core.lua`: Added zero-CLEU passive **Disenchant Yield Logger** (`UNIT_SPELLCAST_START` / `UNIT_SPELLCAST_SUCCEEDED` / `CHAT_MSG_LOOT` + bag diff) recording real Forever DE drops per `(quality, armor/weapon, ilvl bucket)` into `AM.db.deLog` (auto-overrides the Classic prior once a bucket hits `n >= 10` casts).
+  - `Stats.lua`: Added `Stats.GetDisenchantValue(itemID)` (Classic 1.12 prior × live realm mat prices, switching to empirical `AM.db.deLog` once calibrated; compares **Net DE EV (after 5% AH cut)** vs. **Vendor** vs. **AH Net**) and `Stats.GetDisenchantSnipes(opts)` (ranks live AH Below-Vendor Floor & Below-DE-EV snipes by Net Profit).
+  - `Tooltips.lua` + `UI.lua`: Added `Disenchant EV` recommendations (`DE`, `VENDOR`, `POST AH`, `DE SNIPE +XXs`) to BoE green/blue item tooltips (even for unscanned greens!), inline purple `[DE ~XXs]` / `DE` tags on `SELL` rows, and the new **`MARKET -> DE SNIPE`** sub-tab (`WATCH | RESTOCK | FLIP | DE SNIPE`) with `ROI 10%+/20%+/5%+`, `+VENDOR | DE ONLY`, breakdown hover tooltips, chart click-through, and 1-click `Find`.
+  - `Core.lua` + `Ledger.lua` + `UI.lua`: Added `AM.region.deLedger` P&L tracking (automatically matches each disenchanted item against AH open-lot `purchaseBasis` — including random-suffix gear — to separate **DE Snipe Profit** from dropped-BoE DE gains over vendor), plus a 5th **`DE SNIPE PROFIT`** KPI card in `ASSETS` with full hover breakdown (items sniped, total spent, net mat value recovered, ROI %, and recent 6 disenchants). Also pre-excluded non-disenchantable crafted Enchanting wands (`11287`/`11288`/`11289`/`11290`/`217287`) & Thrown slots plus an auto-learning `AM.db.nonDE` blacklist on `"cannot be disenchanted"` errors.
+- **v1.9.1 (Mining & Herb Node World Map Pins, Rapid Chain-DE & Multi-Buy Mail Fixes):**
+  - `MobLoot.lua` + `Core.lua`: Records exact `(uiMapID, x, y)` coordinates, node types (tracking multi-ore rare-spawn rocks like `Iron Deposit` + `Gold Vein` on the same pin via `0.0085` radius dedupe, excluding Treasure Chests/Footlockers), and exact ore/stone/gem drops per spot into `AM.region.nodePins[mapID]`.
+  - Taint-free World Map overlay (`WorldMapFrame:GetCanvas()`, `FrameLevel 2500+` so pins draw cleanly above Blizzard explored-map overlay patches) renders high-contrast `16×16` periodic-symbol ore pins (`Cu`, `Sn`, `Ag`, `Fe`, `Au`, `Mi`, `Ts`, `Th`, `Py`, `H`) with hover drop logs & live AzMet Vein EV, continent-level node-count badges offset cleanly from Vigilance's PvP bubbles, a `BOTTOMRIGHT` corner toggle (`AM NODES: ALL | ORE | HERB | OFF`), and `/am nodetest` preview.
+  - `Core.lua`: Fixed rapid chain-disenchanting dropping casts when spamming faster than `1.6s` (now flushes `0.35s` after loot chat + immediately before starting the next DE cast).
+  - `Ledger.lua`: Fixed identical-price multi-buy mail deduplication (e.g., 6 identical `Bright Mantle x1 @ 12s` mails collapsing into 1) via constant 5-minute expiry buckets (`time() + daysLeft*86400`), party name, and per-pass ordinals (`#1..#N`).
 
 ---
 
@@ -117,7 +132,7 @@
   - `EMPIRE`: `LEDGER` (14d cashflow + flips) · `ASSETS` (searchable cross-char bags/bank) · `ORDERS`.
   - `FIELD`: `MOBS` (searchable EV/kill) · `NODES & FARM` (vein EV + session G/hr).
 
-### 4. Deferred Until Live Field-Testing Alt Exists (Herbalism + Enchanting Druid/Priest)
-- [ ] Verify WoW: Forever Disenchant skill-gate rules live, then add Disenchant EV vs. AH vs. Vendor tooltips.
-- [ ] Live-test Herbalism node EV and expand `CraftProfit.lua` to Alchemy / Herbalism recipes.
+### 4. Deferred / Possible Future Roadmap
+- [ ] **Possible — Neutral AH Cross-Faction Arbitrage (Booty Bay / Gadgetzan / Everlook):** Must store Neutral AH scans in a **strictly isolated `Neutral` market bucket** (separate from `US--Alliance`) so 15%-cut Neutral AH listings never pollute main faction medians, Flipper, or Deal Alerts. Defer until Neutral AH volume is verified worth trading.
+- [ ] **Deferred until Herbalist/Alchemist alt exists:** Live-test Herbalism node EV and expand `CraftProfit.lua` to Alchemy / Herbalism recipes.
 

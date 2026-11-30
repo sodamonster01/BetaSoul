@@ -30,7 +30,8 @@ local function appendMarketLines(tooltip, itemID)
     local sum = AM.Stats.GetItemMarketSummary(itemID)
     local itemName = AM.Core.GetItemInfo(itemID)
     local basis = (AM.Ledger and AM.Ledger.GetPurchaseBasis) and AM.Ledger.GetPurchaseBasis(itemID, itemName) or nil
-    if (not sum or (not sum.min and not sum.median)) and not basis then return end
+    local de = (AM.Stats and AM.Stats.GetDisenchantValue) and AM.Stats.GetDisenchantValue(itemID) or nil
+    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not de) then return end
     sum = sum or {}
 
     tooltip:AddLine(" ")
@@ -40,6 +41,12 @@ local function appendMarketLines(tooltip, itemID)
     if sum.vendorFlipProfit and sum.vendorFlipProfit > 0 then
         rightBadge = "VENDOR FLIP +" .. AM.Core.FormatGold(sum.vendorFlipProfit, true)
         rR, rG, rB = 0.20, 0.83, 0.60
+    elseif de and de.deVsAh and de.deVsAh >= 100 then
+        rightBadge = "DE SNIPE +" .. AM.Core.FormatGold(de.deVsAh, true)
+        rR, rG, rB = 0.85, 0.27, 0.94
+    elseif sum.isVendorFloor and de and de.bestAction == "DE" then
+        rightBadge = "DISENCHANT"
+        rR, rG, rB = 0.85, 0.27, 0.94
     elseif sum.isVendorFloor then
         rightBadge = "VENDOR FLOOR"
         rR, rG, rB = 0.96, 0.36, 0.36
@@ -134,6 +141,26 @@ local function appendMarketLines(tooltip, itemID)
         tooltip:AddDoubleLine("  Front: " .. sum.frontTag, desc, fR, fG, fB, 0.58, 0.64, 0.72)
     end
 
+    if AM.Stats and AM.Stats.GetSupplyVelocity then
+        local vel = AM.Stats.GetSupplyVelocity(itemID)
+        if vel and vel.tier then
+            local vR, vG, vB = 0.58, 0.64, 0.72
+            if vel.tier == "FAST" then
+                vR, vG, vB = 0.20, 0.83, 0.60
+            elseif vel.tier == "MED" then
+                vR, vG, vB = 0.22, 0.74, 0.97
+            else
+                vR, vG, vB = 0.96, 0.62, 0.04
+            end
+            tooltip:AddDoubleLine(
+                "  Supply Burn: " .. vel.tier,
+                string.format("%.0f%%/scan · ~%su", vel.burnPct or 0, AM.Core.FormatQty(math.floor((vel.avgDropUnits or 0) + 0.5))),
+                vR, vG, vB,
+                0.58, 0.64, 0.72
+            )
+        end
+    end
+
     -- Permanent "You Paid:" cost basis + live gain/regret vs current AH floor
     if basis and basis.lastUnit and basis.lastUnit > 0 then
         local paidStr = AM.Core.FormatGoldColored(basis.lastUnit)
@@ -151,6 +178,29 @@ local function appendMarketLines(tooltip, itemID)
         else
             tooltip:AddLine("  You Paid: " .. paidStr, 0.75, 0.82, 0.90)
         end
+    end
+
+    -- Disenchant Expected Value vs Vendor / AH (BoE Greens & Blues)
+    if de and de.netEV and de.netEV > 0 then
+        local calStr = de.calibrated and string.format(" (n=%d)", de.empCasts or 0) or ""
+        local leftTxt = "  Disenchant EV: " .. AM.Core.FormatGoldColored(de.netEV, true) .. calStr
+        local rightTxt, dr, dg, db
+        if de.bestAction == "DE" then
+            if de.deVsVendor and de.deVsVendor > 0 then
+                rightTxt = "DE (+" .. AM.Core.FormatGold(de.deVsVendor, true) .. " vs NPC)"
+            else
+                rightTxt = "DE (" .. tostring(de.topMatName or "Mats") .. ")"
+            end
+            dr, dg, db = 0.85, 0.27, 0.94
+        elseif de.bestAction == "VENDOR" then
+            local loss = (de.vendor or 0) - de.netEV
+            rightTxt = (loss > 0) and ("VENDOR (+" .. AM.Core.FormatGold(loss, true) .. " over DE)") or "VENDOR"
+            dr, dg, db = 0.96, 0.62, 0.04
+        else
+            rightTxt = "POST AH (beats DE)"
+            dr, dg, db = 0.22, 0.74, 0.97
+        end
+        tooltip:AddDoubleLine(leftTxt, rightTxt, 0.75, 0.82, 0.90, dr, dg, db)
     end
 
     -- Raw Ore vs Smelted Bar & Alloy (Bronze / Steel) comparisons

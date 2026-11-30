@@ -386,6 +386,66 @@ local function computeFront(rec, st)
     return pDelta, qDelta, tag
 end
 
+-- Empirical Supply Burn Rate / Velocity (measures real buyer drawdown turnover across scans)
+function Stats.GetSupplyVelocity(itemID)
+    if not AM.region or not itemID then return nil end
+    local qs = {}
+    local st = AM.region.realmStats and AM.region.realmStats[itemID]
+    if type(st) == "table" and type(st.q) == "table" and #st.q >= 4 then
+        for i = 1, #st.q do
+            local qv = st.q[i]
+            if type(qv) == "number" and qv > 0 then table.insert(qs, qv) end
+        end
+    end
+    if #qs < 4 then
+        local hist = AM.region.history and AM.region.history[itemID]
+        if type(hist) == "table" and #hist >= 4 then
+            qs = {}
+            local startIdx = math.max(1, #hist - 23)
+            for i = startIdx, #hist do
+                local qv = hist[i] and hist[i].qty
+                if type(qv) == "number" and qv > 0 then table.insert(qs, qv) end
+            end
+        end
+    end
+    if #qs < 4 then return nil end
+
+    local sorted = {}
+    for i = 1, #qs do sorted[i] = qs[i] end
+    table.sort(sorted)
+    local medQ = Stats.Quantile(sorted, 0.50)
+    -- Skip single/tiny-listing gear (e.g. 1-2 BoE shoulders bouncing 1->2 fakes high % burn)
+    if not medQ or medQ < 5 then return nil end
+
+    local drops, dropUnits = 0, 0
+    local steps = #qs - 1
+    for i = 2, #qs do
+        local diff = qs[i] - qs[i - 1]
+        if diff < 0 then
+            drops = drops + 1
+            dropUnits = dropUnits + (-diff)
+        end
+    end
+    local burnPct = (dropUnits / (steps * medQ)) * 100
+    local avgDropUnits = dropUnits / steps
+    local dropFreqPct = (drops / steps) * 100
+
+    local tier = "SLOW"
+    if avgDropUnits >= 1 and (burnPct >= 11 or (avgDropUnits >= 150 and burnPct >= 5)) then
+        tier = "FAST"
+    elseif avgDropUnits >= 1 and burnPct >= 4.5 then
+        tier = "MED"
+    end
+    return {
+        tier = tier,
+        burnPct = burnPct,
+        avgDropUnits = avgDropUnits,
+        dropFreqPct = dropFreqPct,
+        medQty = medQ,
+        samples = #qs,
+    }
+end
+
 -- Unified market summary for Tooltips, Sell, Radar, and Analytics
 function Stats.GetItemMarketSummary(itemID)
     if not AM.region or not itemID then return nil end
@@ -455,6 +515,8 @@ function Stats.EvaluateSell(item, analysis, skipBait, minFloorPct)
     local estDeposit = math.floor(vendor * 0.15)
     local netProceeds = listPrice and math.floor(listPrice * 0.95 - estDeposit) or nil
     local vendorFloor = (netProceeds ~= nil and vendor > 0 and netProceeds <= vendor)
+    local deInfo = Stats.GetDisenchantValue and Stats.GetDisenchantValue(item.id) or nil
+    local shouldDE = (deInfo ~= nil and deInfo.bestAction == "DE" and (deInfo.deVsVendor or 0) >= 100)
 
     local trendIcon = "·"
     local trendColor = { 0.58, 0.64, 0.72 }
@@ -490,6 +552,8 @@ function Stats.EvaluateSell(item, analysis, skipBait, minFloorPct)
         isBait = isBait,
         vendorFloor = vendorFloor,
         netProceeds = netProceeds,
+        deInfo = deInfo,
+        shouldDE = shouldDE,
         deltaPct = d,
         trendIcon = trendIcon,
         trendColor = trendColor,
@@ -967,6 +1031,7 @@ function Stats.GetFlipperOpportunities(opts)
                                             nm = cn
                                             ic = cic
                                         end
+                                        local vel = Stats.GetSupplyVelocity(itemID)
                                         table.insert(out, {
                                             id = itemID,
                                             name = nm or ("Item #" .. itemID),
@@ -985,6 +1050,9 @@ function Stats.GetFlipperOpportunities(opts)
                                             dips = dips,
                                             samples = #prices,
                                             confidence = conf,
+                                            velTier = vel and vel.tier or nil,
+                                            burnPct = vel and vel.burnPct or nil,
+                                            avgDropUnits = vel and vel.avgDropUnits or nil,
                                         })
                                     end
                                 end
@@ -1000,6 +1068,324 @@ function Stats.GetFlipperOpportunities(opts)
         if a.netRoiPct ~= b.netRoiPct then return a.netRoiPct > b.netRoiPct end
         if a.rebounds ~= b.rebounds then return a.rebounds > b.rebounds end
         return a.qty > b.qty
+    end)
+
+    if #out > 50 then
+        local trimmed = {}
+        for i = 1, 50 do trimmed[i] = out[i] end
+        return trimmed
+    end
+    return out
+end
+
+-- =========================================================================
+-- DISENCHANT VALUATION & SNIPE SCANNER (Classic 1.12 Prior + Forever Auto-Cal)
+-- =========================================================================
+local DE_MAT_NAMES = {
+    [10940] = "Strange Dust",
+    [11083] = "Soul Dust",
+    [11137] = "Vision Dust",
+    [11176] = "Dream Dust",
+    [16204] = "Illusion Dust",
+    [10938] = "Lesser Magic Essence",
+    [10939] = "Greater Magic Essence",
+    [10998] = "Lesser Astral Essence",
+    [11082] = "Greater Astral Essence",
+    [11134] = "Lesser Mystic Essence",
+    [11135] = "Greater Mystic Essence",
+    [11174] = "Lesser Nether Essence",
+    [11175] = "Greater Nether Essence",
+    [16202] = "Lesser Eternal Essence",
+    [16203] = "Greater Eternal Essence",
+    [10978] = "Small Glimmering Shard",
+    [11084] = "Large Glimmering Shard",
+    [11138] = "Small Glowing Shard",
+    [11139] = "Large Glowing Shard",
+    [11177] = "Small Radiant Shard",
+    [11178] = "Large Radiant Shard",
+    [14343] = "Small Brilliant Shard",
+    [14344] = "Large Brilliant Shard",
+}
+
+local DE_GREEN_ARMOR = {
+    { 5,  15, { { 0.80, 1.5, 10940 }, { 0.20, 1.5, 10938 } } },
+    { 16, 20, { { 0.75, 2.5, 10940 }, { 0.20, 1.5, 10939 }, { 0.05, 1.0, 10978 } } },
+    { 21, 25, { { 0.75, 5.0, 10940 }, { 0.20, 1.5, 10998 }, { 0.05, 1.0, 10978 } } },
+    { 26, 30, { { 0.75, 1.5, 11083 }, { 0.20, 1.5, 11082 }, { 0.05, 1.0, 11084 } } },
+    { 31, 35, { { 0.75, 3.5, 11083 }, { 0.20, 1.5, 11134 }, { 0.05, 1.0, 11138 } } },
+    { 36, 40, { { 0.75, 1.5, 11137 }, { 0.20, 1.5, 11135 }, { 0.05, 1.0, 11139 } } },
+    { 41, 45, { { 0.75, 3.5, 11137 }, { 0.20, 1.5, 11174 }, { 0.05, 1.0, 11177 } } },
+    { 46, 50, { { 0.75, 1.5, 11176 }, { 0.20, 1.5, 11175 }, { 0.05, 1.0, 11178 } } },
+    { 51, 55, { { 0.75, 3.5, 11176 }, { 0.20, 1.5, 16202 }, { 0.05, 1.0, 14343 } } },
+    { 56, 60, { { 0.75, 1.5, 16204 }, { 0.20, 1.5, 16203 }, { 0.05, 1.0, 14344 } } },
+    { 61, 65, { { 0.75, 3.5, 16204 }, { 0.20, 2.5, 16203 }, { 0.05, 1.0, 14344 } } },
+}
+
+local DE_GREEN_WEAPON = {
+    { 6,  15, { { 0.20, 1.5, 10940 }, { 0.80, 1.5, 10938 } } },
+    { 16, 20, { { 0.20, 2.5, 10940 }, { 0.75, 1.5, 10939 }, { 0.05, 1.0, 10978 } } },
+    { 21, 25, { { 0.20, 5.0, 10940 }, { 0.75, 1.5, 10998 }, { 0.05, 1.0, 10978 } } },
+    { 26, 30, { { 0.20, 1.5, 11083 }, { 0.75, 1.5, 11082 }, { 0.05, 1.0, 11084 } } },
+    { 31, 35, { { 0.20, 3.5, 11083 }, { 0.75, 1.5, 11134 }, { 0.05, 1.0, 11138 } } },
+    { 36, 40, { { 0.20, 1.5, 11137 }, { 0.75, 1.5, 11135 }, { 0.05, 1.0, 11139 } } },
+    { 41, 45, { { 0.20, 3.5, 11137 }, { 0.75, 1.5, 11174 }, { 0.05, 1.0, 11177 } } },
+    { 46, 50, { { 0.20, 1.5, 11176 }, { 0.75, 1.5, 11175 }, { 0.05, 1.0, 11178 } } },
+    { 51, 55, { { 0.20, 3.5, 11176 }, { 0.75, 1.5, 16202 }, { 0.05, 1.0, 14343 } } },
+    { 56, 60, { { 0.20, 1.5, 16204 }, { 0.75, 1.5, 16203 }, { 0.05, 1.0, 14344 } } },
+    { 61, 65, { { 0.20, 3.5, 16204 }, { 0.75, 2.5, 16203 }, { 0.05, 1.0, 14344 } } },
+}
+
+local DE_BLUE_ANY = {
+    { 11, 25, { { 1.00, 1.0, 10978 } } },
+    { 26, 30, { { 1.00, 1.0, 11084 } } },
+    { 31, 35, { { 1.00, 1.0, 11138 } } },
+    { 36, 40, { { 1.00, 1.0, 11139 } } },
+    { 41, 45, { { 1.00, 1.0, 11177 } } },
+    { 46, 50, { { 1.00, 1.0, 11178 } } },
+    { 51, 55, { { 1.00, 1.0, 14343 } } },
+    { 56, 65, { { 1.00, 1.0, 14344 } } },
+}
+
+local DE_CAL_THRESHOLD = 10
+
+-- Crafted Enchanting wands & known non-disenchantable items (plus Forever ID remaps)
+local DE_NON_DISENCHANTABLE_IDS = {
+    [11287]  = true, -- Lesser Magic Wand
+    [11288]  = true, -- Greater Magic Wand
+    [11289]  = true, -- Lesser Mystic Wand
+    [11290]  = true, -- Greater Mystic Wand (Classic)
+    [217287] = true, -- Greater Mystic Wand (Forever)
+}
+
+local DE_NON_DISENCHANTABLE_NAMES = {
+    ["lesser magic wand"]   = true,
+    ["greater magic wand"]  = true,
+    ["lesser mystic wand"]  = true,
+    ["greater mystic wand"] = true,
+}
+
+local DE_SKIP_EQUIP_LOC = {
+    INVTYPE_BAG    = true,
+    INVTYPE_TABARD = true,
+    INVTYPE_BODY   = true,
+    INVTYPE_THROWN = true,
+    INVTYPE_AMMO   = true,
+    INVTYPE_QUIVER = true,
+}
+
+function Stats.GetDisenchantBucket(quality, classID, ilvl)
+    if (quality ~= 2 and quality ~= 3) or (classID ~= 2 and classID ~= 4) then return nil end
+    if type(ilvl) ~= "number" or ilvl < 5 then return nil end
+    local tbl, kind
+    if quality == 3 then
+        tbl = DE_BLUE_ANY
+        kind = (classID == 2) and "WPN" or "ARM"
+    elseif classID == 2 then
+        tbl = DE_GREEN_WEAPON
+        kind = "WPN"
+    else
+        tbl = DE_GREEN_ARMOR
+        kind = "ARM"
+    end
+    for _, row in ipairs(tbl) do
+        if ilvl >= row[1] and ilvl <= row[2] then
+            local bk = string.format("%d:%s:%d-%d", quality, (quality == 3) and "ANY" or kind, row[1], row[2])
+            return bk, row[1], row[2], (classID == 2) and "Weapon" or "Armor", row[3]
+        end
+    end
+    return nil
+end
+
+function Stats.GetDisenchantValue(itemID)
+    if not AM.region or not itemID then return nil end
+    if DE_NON_DISENCHANTABLE_IDS[itemID] then return nil end
+    if AM.db and AM.db.nonDE and AM.db.nonDE[itemID] then return nil end
+    if AM.Logistics and AM.Logistics.IsProtectedUtilityItem and AM.Logistics.IsProtectedUtilityItem(itemID) then
+        return nil
+    end
+
+    local name, _, quality, ilvl, _, _, _, maxStack, equipLoc, icon, sellPrice, classID = AM.Core.GetItemInfo(itemID)
+    local c = AM.db and AM.db.itemCache and AM.db.itemCache[itemID]
+    if not name and type(c) == "table" then
+        name = c.n
+        quality = c.q
+        ilvl = c.il
+        equipLoc = c.el
+        icon = c.ic
+        sellPrice = c.sp
+        classID = c.cl
+    else
+        if (not ilvl or ilvl <= 0) and type(c) == "table" then ilvl = c.il end
+        if sellPrice == nil and type(c) == "table" then sellPrice = c.sp end
+        if classID == nil and type(c) == "table" then classID = c.cl end
+        if (not equipLoc or equipLoc == "") and type(c) == "table" then equipLoc = c.el end
+    end
+
+    if type(name) == "string" and DE_NON_DISENCHANTABLE_NAMES[name:lower()] then return nil end
+    if type(maxStack) == "number" and maxStack > 1 then return nil end
+    if (quality ~= 2 and quality ~= 3) or (classID ~= 2 and classID ~= 4) then return nil end
+    if equipLoc and DE_SKIP_EQUIP_LOC[equipLoc] then return nil end
+    if type(ilvl) ~= "number" or ilvl < 5 then return nil end
+
+    local bucketKey, lo, hi, kind, drops = Stats.GetDisenchantBucket(quality, classID, ilvl)
+    if not bucketKey or not drops then return nil end
+
+    local emp = AM.db and AM.db.deLog and AM.db.deLog[bucketKey]
+    local empCasts = (type(emp) == "table" and type(emp.casts) == "number") and emp.casts or 0
+    local calibrated = (empCasts >= DE_CAL_THRESHOLD and type(emp.mats) == "table" and next(emp.mats) ~= nil)
+
+    local ev = 0
+    local pricedCount = 0
+    local dropList = {}
+
+    if calibrated then
+        for matID, totalQty in pairs(emp.mats) do
+            local avgPerCast = totalQty / empCasts
+            local mp = AM.Core.GetBestKnownPrice(matID) or 0
+            if mp > 0 then
+                ev = ev + (avgPerCast * mp)
+                pricedCount = pricedCount + 1
+            end
+            local mn = DE_MAT_NAMES[matID] or (AM.Core.GetItemInfo(matID)) or ("Item #" .. matID)
+            table.insert(dropList, { id = matID, name = mn, avgQty = avgPerCast, price = mp, ev = avgPerCast * mp })
+        end
+        table.sort(dropList, function(a, b) return a.ev > b.ev end)
+    else
+        for _, d in ipairs(drops) do
+            local prob, avgQ, matID = d[1], d[2], d[3]
+            local mp = AM.Core.GetBestKnownPrice(matID) or 0
+            local contrib = prob * avgQ * mp
+            if mp > 0 then
+                ev = ev + contrib
+                pricedCount = pricedCount + 1
+            end
+            table.insert(dropList, {
+                id = matID,
+                name = DE_MAT_NAMES[matID] or (AM.Core.GetItemInfo(matID)) or ("Item #" .. matID),
+                prob = prob,
+                avgQty = avgQ,
+                price = mp,
+                ev = contrib,
+            })
+        end
+    end
+
+    if pricedCount == 0 or ev <= 0 then return nil end
+
+    local grossEV = math.floor(ev + 0.5)
+    local netEV = math.floor(ev * 0.95 + 0.5)
+    local vendor = sellPrice or 0
+    local ahMin = AM.Core.GetBestKnownPrice(itemID)
+    local estDeposit = math.floor(vendor * 0.15)
+    local ahNet = (ahMin and ahMin > 0) and math.floor(ahMin * 0.95 - estDeposit) or nil
+
+    -- Recommend AH only when net AH meaningfully beats both DE and Vendor (covers BoE relist risk)
+    local bestAction = "VENDOR"
+    local bestFloor = math.max(vendor, netEV)
+    if ahNet and ahNet > bestFloor and (ahNet - bestFloor) >= math.max(1000, math.floor(bestFloor * 0.15)) then
+        bestAction = "AH"
+    elseif netEV > vendor then
+        bestAction = "DE"
+    end
+
+    return {
+        grossEV = grossEV,
+        netEV = netEV,
+        vendor = vendor,
+        ahMin = ahMin,
+        ahNet = ahNet,
+        bestAction = bestAction,
+        deVsVendor = netEV - vendor,
+        deVsAh = (ahMin and ahMin > 0) and (netEV - ahMin) or nil,
+        bracket = string.format("%d-%d", lo, hi),
+        ilvl = ilvl,
+        quality = quality,
+        kind = kind,
+        bucketKey = bucketKey,
+        empCasts = empCasts,
+        calibrated = calibrated,
+        topMatName = dropList[1] and dropList[1].name or "Mats",
+        drops = dropList,
+    }
+end
+
+-- Live AH Disenchant & Below-Vendor Snipe Scanner (powers MARKET -> DE SNIPE)
+function Stats.GetDisenchantSnipes(opts)
+    local out = {}
+    if not AM.region or type(AM.region.realmLatest) ~= "table" then return out end
+    opts = opts or {}
+    local minRoiPct = opts.minRoiPct or 10
+    local minProfit = opts.minProfit or 100 -- 1s minimum for DE snipes
+    local includeVendor = (opts.includeVendor ~= false)
+    local lastScan = AM.region.lastFullScan or 0
+
+    for itemID, rec in pairs(AM.region.realmLatest) do
+        if type(itemID) == "number" and type(rec) == "table" and rec.min and rec.min > 0 then
+            local fresh = (lastScan <= 0) or ((lastScan - (rec.t or 0)) <= 14400)
+            if fresh then
+                local c = AM.db and AM.db.itemCache and AM.db.itemCache[itemID]
+                local q = c and c.q
+                local cl = c and c.cl
+                if not q then
+                    local _, _, qq, _, _, _, _, _, _, _, _, ccl = AM.Core.GetItemInfo(itemID)
+                    q, cl = qq, ccl
+                end
+                if (q == 2 or q == 3) and (cl == 2 or cl == 4) then
+                    local de = Stats.GetDisenchantValue(itemID)
+                    if de then
+                        local buy = rec.min
+                        local nm = rec.name or (c and c.n) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID)
+                        local ic = (c and c.ic) or AM.Core.GetItemIcon(itemID)
+                        local vendProfit = (de.vendor or 0) - buy
+                        local deProfit = (de.netEV or 0) - buy
+                        local deRoi = (buy > 0) and ((deProfit / buy) * 100) or 0
+
+                        if includeVendor and vendProfit >= 1 and vendProfit >= deProfit then
+                            table.insert(out, {
+                                id = itemID,
+                                name = nm,
+                                icon = ic,
+                                mode = "VENDOR",
+                                min = buy,
+                                targetVal = de.vendor,
+                                profit = vendProfit,
+                                roiPct = (vendProfit / buy) * 100,
+                                ilvl = de.ilvl,
+                                quality = de.quality,
+                                kind = de.kind,
+                                bracket = de.bracket,
+                                listings = rec.listings or 1,
+                                qty = rec.qty or 1,
+                                de = de,
+                            })
+                        elseif deProfit >= minProfit and deRoi >= minRoiPct then
+                            table.insert(out, {
+                                id = itemID,
+                                name = nm,
+                                icon = ic,
+                                mode = "DE",
+                                min = buy,
+                                targetVal = de.netEV,
+                                profit = deProfit,
+                                roiPct = deRoi,
+                                ilvl = de.ilvl,
+                                quality = de.quality,
+                                kind = de.kind,
+                                bracket = de.bracket,
+                                listings = rec.listings or 1,
+                                qty = rec.qty or 1,
+                                de = de,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.profit ~= b.profit then return a.profit > b.profit end
+        return a.roiPct > b.roiPct
     end)
 
     if #out > 50 then
