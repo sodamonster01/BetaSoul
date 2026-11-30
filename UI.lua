@@ -25,8 +25,12 @@ local gearSortBy = "VALUE"    -- VALUE, CHEAP, ILVL
 local ledgerView = "AUCTIONS" -- AUCTIONS | MOBS
 local ledgerMobMinKills = 1   -- 1 or 10
 local marketLens = "BUY"      -- BUY | SELL
-local marketSideMode = "WATCHLIST" -- WATCHLIST | ESSENTIALS
+local marketSideMode = "WATCHLIST" -- WATCHLIST | ESSENTIALS | FLIPPER
 local essentialsTargetChar = nil   -- nil = current player, or snapshotted alt name
+local flipperMatsOnly = true
+local flipperFloodOnly = true
+local flipperCache = nil
+local flipperCacheKey = nil
 local openAlertPopupOnRefresh = false
 
 local COLORS = {
@@ -346,20 +350,31 @@ local function buildMarketTab(parent)
     modeRow:SetHeight(20)
     modeRow:SetPoint("TOPLEFT", tokenBtn, "BOTTOMLEFT", 0, -5)
     modeRow:SetPoint("TOPRIGHT", tokenBtn, "BOTTOMRIGHT", 0, -5)
-    local wlModeBtn = makeButton(modeRow, "WATCHLIST", 112, 20, function()
+    local wlModeBtn = makeButton(modeRow, "WATCHLIST", 76, 20, function()
         marketSideMode = "WATCHLIST"
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
         UI.Refresh()
     end)
     wlModeBtn:SetPoint("LEFT", 0, 0)
-    local essModeBtn = makeButton(modeRow, "ESSENTIALS", 112, 20, function()
+    wlModeBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    local essModeBtn = makeButton(modeRow, "ESSENTIALS", 78, 20, function()
         marketSideMode = "ESSENTIALS"
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
         UI.Refresh()
     end)
-    essModeBtn:SetPoint("RIGHT", 0, 0)
+    essModeBtn:SetPoint("LEFT", wlModeBtn, "RIGHT", 3, 0)
+    essModeBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    local flipModeBtn = makeButton(modeRow, "FLIPPER", 70, 20, function()
+        marketSideMode = "FLIPPER"
+        flipperCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipModeBtn:SetPoint("RIGHT", 0, 0)
+    flipModeBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
     p._wlModeBtn = wlModeBtn
     p._essModeBtn = essModeBtn
+    p._flipModeBtn = flipModeBtn
 
     local lensRow = CreateFrame("Frame", nil, side)
     lensRow:SetHeight(22)
@@ -417,6 +432,35 @@ local function buildMarketTab(parent)
     p._essCharBtn = essCharBtn
     p._essScanBtn = essScanBtn
 
+    -- Flipper sub-header (same vertical slot as lensRow when in FLIPPER mode)
+    local flipRow = CreateFrame("Frame", nil, side)
+    flipRow:SetHeight(22)
+    flipRow:SetPoint("TOPLEFT", modeRow, "BOTTOMLEFT", 0, -4)
+    flipRow:SetPoint("TOPRIGHT", modeRow, "BOTTOMRIGHT", 0, -4)
+    flipRow:Hide()
+    local flipMatsBtn = makeButton(flipRow, "MATS", 54, 20, function()
+        flipperMatsOnly = not flipperMatsOnly
+        flipperCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipMatsBtn:SetPoint("LEFT", 0, 0)
+    local flipFloodBtn = makeButton(flipRow, "FLOODED", 66, 20, function()
+        flipperFloodOnly = not flipperFloodOnly
+        flipperCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipFloodBtn:SetPoint("LEFT", flipMatsBtn, "RIGHT", 4, 0)
+    local flipCountLbl = flipRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    flipCountLbl:SetPoint("RIGHT", -2, 0)
+    flipCountLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    flipCountLbl:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+    p._flipRow = flipRow
+    p._flipMatsBtn = flipMatsBtn
+    p._flipFloodBtn = flipFloodBtn
+    p._flipCountLbl = flipCountLbl
+
     local wlScroll = CreateFrame("ScrollFrame", nil, side, "UIPanelScrollFrameTemplate")
     wlScroll:SetPoint("TOPLEFT", lensRow, "BOTTOMLEFT", 0, -5)
     wlScroll:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -24, 38)
@@ -429,6 +473,17 @@ local function buildMarketTab(parent)
     p._wlContent = wlContent
     p._wlRows = {}
     p._essRows = {}
+    p._flipRows = {}
+
+    local flipFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    flipFooter:SetPoint("BOTTOMLEFT", 8, 10)
+    flipFooter:SetPoint("BOTTOMRIGHT", -8, 10)
+    flipFooter:SetJustifyH("LEFT")
+    flipFooter:SetFont(STANDARD_TEXT_FONT, 9, "")
+    flipFooter:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    flipFooter:SetText("Ranked by Net Flip ROI (after 5% cut). Click for chart.")
+    flipFooter:Hide()
+    p._flipFooter = flipFooter
 
     local essFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     essFooter:SetPoint("BOTTOMLEFT", 8, 10)
@@ -1707,22 +1762,151 @@ local function refreshMarket(p)
 
     local wl = AM.Core.GetSortedWatchlist()
     local isEssMode = (marketSideMode == "ESSENTIALS")
-    if (not isEssMode) and selectedKey ~= AM.INDEX_KEY and not AM.region.watchlist[selectedKey] then
+    local isFlipMode = (marketSideMode == "FLIPPER")
+    local isWlMode = (not isEssMode) and (not isFlipMode)
+    if isWlMode and selectedKey ~= AM.INDEX_KEY and not AM.region.watchlist[selectedKey] then
         selectedKey = (#wl > 0) and wl[1].id or AM.INDEX_KEY
     end
-    if p._wlModeBtn then p._wlModeBtn:SetActive(not isEssMode) end
+    if p._wlModeBtn then p._wlModeBtn:SetActive(isWlMode) end
     if p._essModeBtn then p._essModeBtn:SetActive(isEssMode) end
-    if p._lensRow then p._lensRow:SetShown(not isEssMode) end
+    if p._flipModeBtn then p._flipModeBtn:SetActive(isFlipMode) end
+    if p._lensRow then p._lensRow:SetShown(isWlMode) end
     if p._essRow then p._essRow:SetShown(isEssMode) end
-    if p._addBox then p._addBox:SetShown(not isEssMode) end
-    if p._bagsBtn then p._bagsBtn:SetShown(not isEssMode) end
+    if p._flipRow then p._flipRow:SetShown(isFlipMode) end
+    if p._addBox then p._addBox:SetShown(isWlMode) end
+    if p._bagsBtn then p._bagsBtn:SetShown(isWlMode) end
     if p._essFooter then p._essFooter:SetShown(isEssMode) end
+    if p._flipFooter then p._flipFooter:SetShown(isFlipMode) end
 
     for _, r in ipairs(p._wlRows) do r:Hide() end
     for _, r in ipairs(p._essRows or {}) do r:Hide() end
+    for _, r in ipairs(p._flipRows or {}) do r:Hide() end
 
     local essByID = {}
-    if isEssMode then
+    local flipByID = {}
+    if isFlipMode then
+        local cacheKey = tostring(flipperMatsOnly) .. "|" .. tostring(flipperFloodOnly) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
+        if not flipperCache or flipperCacheKey ~= cacheKey then
+            flipperCache = (AM.Stats and AM.Stats.GetFlipperOpportunities)
+                and AM.Stats.GetFlipperOpportunities({ matsOnly = flipperMatsOnly, requireFlood = flipperFloodOnly }) or {}
+            flipperCacheKey = cacheKey
+        end
+        local deals = flipperCache
+        if p._flipMatsBtn then
+            p._flipMatsBtn._label:SetText(flipperMatsOnly and "MATS" or "ALL")
+            p._flipMatsBtn:SetActive(flipperMatsOnly)
+        end
+        if p._flipFloodBtn then
+            p._flipFloodBtn._label:SetText(flipperFloodOnly and "FLOODED" or "ALL DIPS")
+            p._flipFloodBtn:SetActive(flipperFloodOnly)
+        end
+        if p._flipCountLbl then
+            p._flipCountLbl:SetText(string.format("%d deal%s", #deals, (#deals == 1) and "" or "s"))
+        end
+
+        local ahOpen = AM.Scanner and AM.Scanner.GetStatus().ahOpen
+        local rowH = 58
+        for i, d in ipairs(deals) do
+            flipByID[d.id] = d
+            local r = p._flipRows[i]
+            if not r then
+                r = CreateFrame("Button", nil, p._wlContent, "BackdropTemplate")
+                r:SetSize(206, rowH)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(22, 22)
+                r._ico:SetPoint("TOPLEFT", 6, -6)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 6, 0)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -52, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetHeight(13)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._roi = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._roi:SetPoint("TOPRIGHT", -6, -6)
+                r._roi:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r._prices = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._prices:SetPoint("TOPLEFT", r._name, "BOTTOMLEFT", 0, -2)
+                r._prices:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+                r._prices:SetJustifyH("LEFT")
+                r._prices:SetWordWrap(false)
+                r._prices:SetHeight(12)
+                r._prices:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._meta = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._meta:SetPoint("BOTTOMLEFT", 6, 6)
+                r._meta:SetPoint("RIGHT", r, "RIGHT", -48, 0)
+                r._meta:SetJustifyH("LEFT")
+                r._meta:SetWordWrap(false)
+                r._meta:SetHeight(12)
+                r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._find = makeButton(r, "Find", 38, 16, nil)
+                r._find:SetPoint("BOTTOMRIGHT", -5, 4)
+                r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                p._flipRows[i] = r
+            end
+
+            local isSel = (selectedKey == d.id)
+            local borderCol = isSel and COLORS.cyan or ((d.confidence == "HIGH") and COLORS.emerald or COLORS.border)
+            styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * (rowH + 4))
+            r._ico:SetTexture(d.icon or AM.Core.GetItemIcon(d.id))
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(d.name)
+
+            local rc = (d.netRoiPct >= 40) and COLORS.amber or COLORS.emerald
+            r._roi:SetTextColor(rc[1], rc[2], rc[3], 1)
+            r._roi:SetText(string.format("+%.0f%%", d.netRoiPct))
+
+            r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._prices:SetText(string.format("%s -> %s (%.0f%%)",
+                AM.Core.FormatGold(d.min, true), AM.Core.FormatGold(d.median, true), d.deltaPct))
+
+            local supStr = d.supplyMult and string.format("%.1fx flood", d.supplyMult) or ("x" .. AM.Core.FormatQty(d.qty))
+            local mc = (d.confidence == "HIGH") and COLORS.emerald or COLORS.cyan
+            r._meta:SetTextColor(mc[1], mc[2], mc[3], 1)
+            r._meta:SetText(string.format("%s · %d/%d bnc · x%s", supStr, d.rebounds, d.dips, AM.Core.FormatQty(d.qty)))
+
+            r._find:SetActive(ahOpen)
+            r._find:SetScript("OnClick", function()
+                if d.name and AM.Core and AM.Core.SearchAHItem then
+                    local ok, msg = AM.Core.SearchAHItem(d.name)
+                    if not ok and msg then
+                        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+                    end
+                end
+            end)
+
+            r:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(d.name .. "  (Flip Candidate)", 0.20, 0.83, 0.60)
+                GameTooltip:AddDoubleLine("Buy Now (Cheapest AH):", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+                GameTooltip:AddDoubleLine("Typical Rebound Price:", AM.Core.FormatGold(d.median) .. string.format(" (%.0f%% discount)", d.deltaPct), 0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
+                GameTooltip:AddDoubleLine("Est. Net Profit (after 5%):", "+" .. AM.Core.FormatGold(d.netGain) .. string.format("/ea (+%.0f%% ROI)", d.netRoiPct), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddDoubleLine("Market Depth:", string.format("%s listed across %d sellers", AM.Core.FormatQty(d.qty), d.listings), 0.75, 0.82, 0.90, 0.89, 0.91, 0.94)
+                if d.supplyMult then
+                    GameTooltip:AddDoubleLine("Supply vs Typical:", string.format("%.2fx normal (overflooded)", d.supplyMult), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+                end
+                GameTooltip:AddDoubleLine("Proven Rebounds:", string.format("%d of %d dips bounced (%d scans · %s)", d.rebounds, d.dips, d.samples, d.confidence), 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Click row to inspect price chart · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r:SetScript("OnClick", function()
+                if p._alertPop then p._alertPop:Hide() end
+                if AM.Core and AM.Core.SeedHistoryFromRealmStats then
+                    AM.Core.SeedHistoryFromRealmStats(d.id)
+                end
+                selectedKey = d.id
+                marketLens = "BUY"
+                UI.Refresh()
+            end)
+            r:Show()
+        end
+        p._wlContent:SetHeight(math.max(1, #deals * (rowH + 4)))
+    elseif isEssMode then
         -- Resolve target character level & class for Essentials scaling
         local chars = (AM.Gear and AM.Gear.GetAvailableCharacters) and AM.Gear.GetAvailableCharacters() or {}
         local selChar = chars[1]
@@ -1983,13 +2167,14 @@ local function refreshMarket(p)
     else
         local entry = AM.region.watchlist[selectedKey]
         local essItem = essByID[selectedKey]
+        local flipItem = flipByID[selectedKey]
         local cName, _, _, cIcon
         if (not entry) and AM.Core and AM.Core.GetCachedItemBasic then
             cName, _, _, cIcon = AM.Core.GetCachedItemBasic(selectedKey)
         end
-        local dispName = (entry and entry.name) or (essItem and essItem.name) or cName or ("Item #" .. tostring(selectedKey))
+        local dispName = (entry and entry.name) or (essItem and essItem.name) or (flipItem and flipItem.name) or cName or ("Item #" .. tostring(selectedKey))
         p._selectedItemName = dispName
-        p._itemIcon:SetTexture((entry and entry.icon) or (essItem and essItem.icon) or cIcon or AM.Core.GetItemIcon(selectedKey))
+        p._itemIcon:SetTexture((entry and entry.icon) or (essItem and essItem.icon) or (flipItem and flipItem.icon) or cIcon or AM.Core.GetItemIcon(selectedKey))
         p._itemTitle:SetText(dispName)
         local curStr = an.current and AM.Core.FormatGold(an.current) or "--"
         local qtyStr = an.supplyCur and (AM.Core.FormatQty(an.supplyCur) .. " listed") or "no scans yet"
@@ -2403,6 +2588,18 @@ local function refreshLedger(p)
         p._kpis[4]._val:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
         p._kpis[4]._val:SetText(data.weightedEV > 0 and ("~" .. AM.Core.FormatGold(data.weightedEV, true)) or "--")
 
+        -- Identify the #1 calibrated mob ("Azeroth's Most Wanted") when >= 3 calibrated mobs exist
+        local mostWantedID = nil
+        if data.calibratedMobs and data.calibratedMobs >= 3 then
+            local bestCalEV = -1
+            for _, cm in ipairs(data.mobs) do
+                if cm.calibrated and (cm.evPerKill or 0) > bestCalEV then
+                    bestCalEV = cm.evPerKill or 0
+                    mostWantedID = cm.npcID
+                end
+            end
+        end
+
         for _, r in ipairs(p._rows) do r:Hide() end
         local shown = math.min(#data.mobs, 80)
         for i = 1, shown do
@@ -2419,18 +2616,20 @@ local function refreshLedger(p)
                 r._amt:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
                 p._rows[i] = r
             end
+            local isMostWanted = (mostWantedID ~= nil and m.npcID == mostWantedID)
             r:SetSize(rowW, 24)
-            styleBox(r, COLORS.bg, COLORS.border)
+            styleBox(r, isMostWanted and COLORS.panelHi or COLORS.bg, isMostWanted and COLORS.amber or COLORS.border)
             r:ClearAllPoints()
             r:SetPoint("TOPLEFT", 0, -(i - 1) * 26)
             local calTag = m.calibrated and ("|cff34d399n=" .. m.kills .. "|r") or ("|cfff59e0b" .. m.kills .. "/10|r")
+            local crownTag = isMostWanted and "|cffffd700[MOST WANTED]|r  " or ""
             local topStr = ""
             if m.topDrops and m.topDrops[1] then
                 topStr = string.format("  |cff64748b· Top: %s (%.0f%%)|r", m.topDrops[1].name, m.topDrops[1].ratePct)
             end
             local zStr = (m.zone and m.zone ~= "") and (" |cff64748b(" .. m.zone .. ")|r") or ""
-            r._txt:SetText(string.format("|cff64748b#%d|r  %s%s  [%s]%s", i, m.name, zStr, calTag, topStr))
-            local vc = m.calibrated and COLORS.emerald or COLORS.amber
+            r._txt:SetText(string.format("|cff64748b#%d|r  %s%s%s  [%s]%s", i, crownTag, m.name, zStr, calTag, topStr))
+            local vc = isMostWanted and COLORS.amber or (m.calibrated and COLORS.emerald or COLORS.amber)
             r._amt:SetTextColor(vc[1], vc[2], vc[3], 1)
             r._amt:SetText("~" .. AM.Core.FormatGold(m.evPerKill, true) .. " / kill")
             r:Show()
@@ -3480,6 +3679,7 @@ AM.Subscribe(function(event)
             UI.Refresh()
         end
     elseif event == "WATCHLIST_CHANGED" or event == "HISTORY_UPDATED" or event == "FULL_SCAN_COMPLETE" or event == "ESSENTIALS_BUY_UPDATED" then
+        if event == "FULL_SCAN_COMPLETE" then flipperCache = nil end
         UI.Refresh()
     end
 end)

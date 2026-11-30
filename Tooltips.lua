@@ -65,7 +65,7 @@ local function appendMarketLines(tooltip, itemID)
             supply = string.format("x%s (%dL)", AM.Core.FormatQty(sum.qty), sum.listings or 1)
         end
         tooltip:AddDoubleLine(
-            "  AH Floor: " .. AM.Core.FormatGoldColored(sum.min),
+            "  Cheapest AH: " .. AM.Core.FormatGoldColored(sum.min),
             supply,
             0.89, 0.91, 0.94,
             0.58, 0.64, 0.72
@@ -93,6 +93,14 @@ local function appendMarketLines(tooltip, itemID)
             0.75, 0.82, 0.90,
             dR, dG, dB
         )
+        if sum.histLow and sum.histHigh and sum.histHigh > sum.histLow then
+            tooltip:AddDoubleLine(
+                "  Seen Range: " .. AM.Core.FormatGoldColored(sum.histLow, true) .. " - " .. AM.Core.FormatGoldColored(sum.histHigh, true),
+                "Low - High",
+                0.75, 0.82, 0.90,
+                0.50, 0.58, 0.68
+            )
+        end
     end
 
     local wlEntry = AM.region and AM.region.watchlist and AM.region.watchlist[itemID]
@@ -227,6 +235,40 @@ local function appendMobLines(tooltip, unit, data)
             0.22, 0.74, 0.97,
             0.20, 0.83, 0.60
         )
+        if AM.MobLoot.GetCalibratedRank then
+            local rank, totalCal, tier = AM.MobLoot.GetCalibratedRank(npcID)
+            if rank and totalCal and totalCal >= 3 then
+                if tier == "MOST_WANTED" then
+                    tooltip:AddDoubleLine(
+                        "  * AZEROTH'S MOST WANTED",
+                        string.format("#1 / %d calibrated", totalCal),
+                        1.00, 0.84, 0.00,
+                        1.00, 0.84, 0.00
+                    )
+                elseif tier == "HIGH_BOUNTY" then
+                    tooltip:AddDoubleLine(
+                        "  HIGH BOUNTY",
+                        string.format("#%d / %d calibrated", rank, totalCal),
+                        0.20, 0.83, 0.60,
+                        0.20, 0.83, 0.60
+                    )
+                elseif tier == "LOW_BOUNTY" then
+                    tooltip:AddDoubleLine(
+                        "  Low Bounty",
+                        string.format("#%d / %d calibrated", rank, totalCal),
+                        0.58, 0.64, 0.72,
+                        0.58, 0.64, 0.72
+                    )
+                else
+                    tooltip:AddDoubleLine(
+                        "  Bounty Rank",
+                        string.format("#%d / %d calibrated", rank, totalCal),
+                        0.22, 0.74, 0.97,
+                        0.75, 0.82, 0.90
+                    )
+                end
+            end
+        end
         if ev.minCoin and ev.maxCoin then
             local coinRange = (ev.minCoin == ev.maxCoin) and AM.Core.FormatGoldColored(ev.minCoin, true)
                 or (AM.Core.FormatGoldColored(ev.minCoin, true) .. " - " .. AM.Core.FormatGoldColored(ev.maxCoin, true))

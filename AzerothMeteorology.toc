@@ -2,7 +2,7 @@
 ## Title: Azeroth Meteorology
 ## Notes: EVE-style local macro-economy observatory, Raw vs Smelted Craft Profit, Mob & Node EV, Farm G/hr, Gear Finder, Tooltips, Sell terminal, Logistics, Analytics, Ledger & Orders for WoW: Forever.
 ## Author: Vaehl & Gemini
-## Version: 1.7.0
+## Version: 1.8.0
 ## SavedVariables: AzerothMeteorologyDB
 
 Core.lua

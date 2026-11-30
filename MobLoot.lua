@@ -381,6 +381,44 @@ function MobLoot.EvaluateMob(npcID)
     }
 end
 
+function MobLoot.GetCalibratedRank(npcID)
+    if not AM.region or type(AM.region.mobLoot) ~= "table" or not npcID then return nil, 0, nil end
+    local rec = AM.region.mobLoot[npcID]
+    if not rec or (rec.kills or 0) < CALIBRATION_KILLS then return nil, 0, nil end
+
+    local cal = {}
+    for id, r in pairs(AM.region.mobLoot) do
+        if type(r) == "table" and (r.kills or 0) >= CALIBRATION_KILLS then
+            local ev = MobLoot.EvaluateMob(id)
+            if ev then
+                table.insert(cal, { id = id, ev = ev.evPerKill or 0, kills = ev.kills or 0 })
+            end
+        end
+    end
+    local total = #cal
+    if total < 3 then return nil, total, nil end
+
+    table.sort(cal, function(a, b)
+        if a.ev ~= b.ev then return a.ev > b.ev end
+        return a.kills > b.kills
+    end)
+
+    for rank, entry in ipairs(cal) do
+        if entry.id == npcID then
+            local tier = "RANKED"
+            if rank == 1 then
+                tier = "MOST_WANTED"
+            elseif (rank / total) <= 0.25 then
+                tier = "HIGH_BOUNTY"
+            elseif (rank / total) > 0.75 then
+                tier = "LOW_BOUNTY"
+            end
+            return rank, total, tier
+        end
+    end
+    return nil, total, nil
+end
+
 function MobLoot.GetRankedMobs(minKills)
     local out = {
         mobs = {},

@@ -349,7 +349,7 @@ function Stats.GetRollingMedian(itemID)
         end
         if #vals >= 2 then
             table.sort(vals)
-            return math.floor(Stats.Quantile(vals, 0.5) + 0.5), #vals
+            return math.floor(Stats.Quantile(vals, 0.5) + 0.5), #vals, vals[1], vals[#vals]
         end
     end
     local st = AM.region.realmStats and AM.region.realmStats[itemID]
@@ -360,10 +360,10 @@ function Stats.GetRollingMedian(itemID)
         end
         if #vals >= 2 then
             table.sort(vals)
-            return math.floor(Stats.Quantile(vals, 0.5) + 0.5), #vals
+            return math.floor(Stats.Quantile(vals, 0.5) + 0.5), #vals, vals[1], vals[#vals]
         end
     end
-    return nil, 0
+    return nil, 0, nil, nil
 end
 
 local function computeFront(rec, st)
@@ -390,7 +390,7 @@ end
 function Stats.GetItemMarketSummary(itemID)
     if not AM.region or not itemID then return nil end
     local curPrice, rec = AM.Core.GetBestKnownPrice(itemID)
-    local med, n = Stats.GetRollingMedian(itemID)
+    local med, n, histLow, histHigh = Stats.GetRollingMedian(itemID)
     local _, _, _, _, _, _, _, _, _, _, vendorPrice = AM.Core.GetItemInfo(itemID)
     vendorPrice = vendorPrice or 0
     local deltaPct = nil
@@ -412,6 +412,8 @@ function Stats.GetItemMarketSummary(itemID)
         qty = (rec and rec.qty) or (rRec and rRec.qty) or 0,
         listings = (rec and rec.listings) or (rRec and rRec.listings) or 0,
         median = med,
+        histLow = histLow,
+        histHigh = histHigh,
         samples = n,
         deltaPct = deltaPct,
         vendorPrice = vendorPrice,
@@ -840,5 +842,171 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
         sellThreshold = sellThresholdPct,
         buyThreshold = buyThresholdPct,
     }
+end
+
+-- =========================================================================
+-- MARKET FLIPPER (Deep-Book Overflooded Mean-Reversion Deal Finder)
+-- 1) Real market book depth (multi-listing, real volume, anti-1-off-bait guard)
+-- 2) Significantly below rolling median due to supply flooding
+-- 3) Statistically proven historical rebounds (anti-falling-knife check)
+-- =========================================================================
+function Stats.GetFlipperOpportunities(opts)
+    local out = {}
+    if not AM.region or type(AM.region.realmLatest) ~= "table" or type(AM.region.realmStats) ~= "table" then
+        return out
+    end
+    opts = opts or {}
+    local matsOnly       = (opts.matsOnly ~= false)
+    local requireFlood   = (opts.requireFlood ~= false)
+    local minDiscountPct = opts.minDiscountPct or -15
+    local minListings    = opts.minListings or 5
+    local minQty         = opts.minQty or 20
+    local minSamples     = opts.minSamples or 5
+
+    local rl = AM.region.realmLatest
+    local rs = AM.region.realmStats
+
+    for itemID, rec in pairs(rl) do
+        if type(itemID) == "number" and type(rec) == "table" then
+            local cur = rec.min or 0
+            local qty = rec.qty or 0
+            local listings = rec.listings or 0
+            if cur >= 30 and qty >= minQty and listings >= minListings then
+                -- Optional commodity/mats filter (excludes non-stackable skill-up armor/weapons)
+                local passMats = true
+                if matsOnly then
+                    local classID = nil
+                    if C_Item and C_Item.GetItemInfoInstant then
+                        _, _, _, _, _, classID = C_Item.GetItemInfoInstant(itemID)
+                    elseif GetItemInfoInstant then
+                        _, _, _, _, _, classID = GetItemInfoInstant(itemID)
+                    end
+                    if classID == 2 or classID == 4 then
+                        passMats = false
+                    elseif qty <= listings then
+                        local _, _, _, _, _, _, _, maxStack = AM.Core.GetItemInfo(itemID)
+                        if type(maxStack) == "number" and maxStack <= 1 then
+                            passMats = false
+                        end
+                    end
+                end
+
+                local st = passMats and rs[itemID] or nil
+                if type(st) == "table" and type(st.p) == "table" and #st.p >= minSamples then
+                    local prices = {}
+                    local sorted = {}
+                    for i = 1, #st.p do
+                        local pv = st.p[i]
+                        if type(pv) == "number" and pv > 0 then
+                            table.insert(prices, pv)
+                            table.insert(sorted, pv)
+                        end
+                    end
+
+                    if #prices >= minSamples then
+                        table.sort(sorted)
+                        local med = Stats.Quantile(sorted, 0.50)
+                        if med and med >= 50 then
+                            -- Condition 1b: Anti-1-off-bait guard (second cheapest listing must also sit <= -10% vs median)
+                            local secondOk = (not rec.secondMin) or (rec.secondMin <= 0) or (rec.secondMin <= med * 0.90)
+                            local deltaPct = ((cur - med) / med) * 100
+                            local netSell = math.floor(med * 0.95 + 0.5)
+                            local netGain = netSell - cur
+                            local netRoiPct = (netGain / cur) * 100
+
+                            if secondOk and deltaPct <= minDiscountPct and netRoiPct >= 10 then
+                                -- Condition 2: Supply flood ratio (current qty vs rolling median qty)
+                                local supplyMult = nil
+                                if type(st.q) == "table" and #st.q >= 3 then
+                                    local qs = {}
+                                    for i = 1, #st.q do
+                                        local qv = st.q[i]
+                                        if type(qv) == "number" and qv > 0 then table.insert(qs, qv) end
+                                    end
+                                    if #qs >= 3 then
+                                        table.sort(qs)
+                                        local medQ = Stats.Quantile(qs, 0.50)
+                                        if medQ and medQ > 0 then
+                                            supplyMult = qty / medQ
+                                        end
+                                    end
+                                end
+
+                                local passFlood = (not requireFlood) or (supplyMult == nil) or (supplyMult >= 1.15)
+                                if passFlood then
+                                    -- Condition 3: Proven historical dip -> rebound cycles + anti-falling-knife recency
+                                    local dips, rebounds = 0, 0
+                                    local inDip = false
+                                    local atOrAboveMed = 0
+                                    local lastGoodIdx = 0
+                                    for i = 1, #prices do
+                                        local pv = prices[i]
+                                        if pv >= med * 0.98 then
+                                            atOrAboveMed = atOrAboveMed + 1
+                                            lastGoodIdx = i
+                                            if inDip and i < #prices then
+                                                rebounds = rebounds + 1
+                                                inDip = false
+                                            end
+                                        elseif pv <= med * 0.94 and i < #prices then
+                                            if not inDip then
+                                                dips = dips + 1
+                                                inDip = true
+                                            end
+                                        end
+                                    end
+
+                                    local recencyOk = (lastGoodIdx >= math.floor(#prices * 0.35))
+                                    if rebounds >= 1 and atOrAboveMed >= 3 and recencyOk then
+                                        local bounceRate = (rebounds / math.max(1, dips)) * 100
+                                        local conf = (rebounds >= 2 and bounceRate >= 60) and "HIGH" or "MED"
+                                        local nm = rec.name
+                                        local ic = nil
+                                        if (not nm or nm == "") and AM.Core and AM.Core.GetCachedItemBasic then
+                                            local cn, _, _, cic = AM.Core.GetCachedItemBasic(itemID)
+                                            nm = cn
+                                            ic = cic
+                                        end
+                                        table.insert(out, {
+                                            id = itemID,
+                                            name = nm or ("Item #" .. itemID),
+                                            icon = ic or AM.Core.GetItemIcon(itemID),
+                                            min = cur,
+                                            secondMin = rec.secondMin,
+                                            median = math.floor(med + 0.5),
+                                            netSell = netSell,
+                                            netGain = netGain,
+                                            deltaPct = deltaPct,
+                                            netRoiPct = netRoiPct,
+                                            qty = qty,
+                                            listings = listings,
+                                            supplyMult = supplyMult,
+                                            rebounds = rebounds,
+                                            dips = dips,
+                                            samples = #prices,
+                                            confidence = conf,
+                                        })
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.netRoiPct ~= b.netRoiPct then return a.netRoiPct > b.netRoiPct end
+        if a.rebounds ~= b.rebounds then return a.rebounds > b.rebounds end
+        return a.qty > b.qty
+    end)
+
+    if #out > 50 then
+        local trimmed = {}
+        for i = 1, 50 do trimmed[i] = out[i] end
+        return trimmed
+    end
+    return out
 end
 

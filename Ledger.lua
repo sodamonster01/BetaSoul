@@ -70,6 +70,10 @@ function Ledger.RecordMailIndex(i)
 
     local kind, gross, cut, dep, net, qty, party, buyItemID = nil, 0, 0, 0, 0, 1, "", nil
     if invType == "seller" or invType == "seller_temp_invoice" then
+        -- Skip post-loot empty seller mail re-scans (prevents duplicate SALE row at gross-cut 3-4s after TakeInboxMoney)
+        if invType == "seller" and (not money or money <= 0) then
+            return false
+        end
         kind = "SALE"
         gross = math.max(buyout or 0, bid or 0)
         cut = consignment or 0
@@ -87,7 +91,7 @@ function Ledger.RecordMailIndex(i)
         party = playerName or ""
     elseif invType == "buyer" then
         -- WoW: Forever 1.60.1 commodity buyer invoices return bogus qty/1c values in GetInboxInvoiceInfo
-        -- and re-fire mid-loot. Commodity buys are logged with exact copper precision at ConfirmCommoditiesPurchase.
+        -- (often with commerceAuction == false/nil!). Commodity buys are logged directly at ConfirmCommoditiesPurchase.
         if commerceAuction then
             return false
         end
@@ -106,12 +110,23 @@ function Ledger.RecordMailIndex(i)
                 end
             end
         end
-        -- Ignore post-loot empty mail re-scans and bogus 1c commodity fallback invoices
-        if attachedQty == 0 or rawAmt <= 1 then
+        qty = math.max(tonumber(count) or 0, attachedQty, 1)
+        -- Skip all stackable/commodity buyer mails (already recorded with exact wallet delta at AH purchase)
+        local isStackable = false
+        if attachedItemID and AM.Core and AM.Core.GetItemInfo then
+            local _, _, _, _, _, _, _, maxStack = AM.Core.GetItemInfo(attachedItemID)
+            if type(maxStack) == "number" and maxStack > 1 then
+                isStackable = true
+            end
+        end
+        if isStackable or qty > 1 then
+            return false
+        end
+        -- Ignore post-loot empty mail re-scans and bogus <=1c/unit invoices
+        if attachedQty == 0 or rawAmt <= qty then
             return false
         end
         buyItemID = attachedItemID
-        qty = math.max(tonumber(count) or 0, attachedQty, 1)
         gross = rawAmt
         -- Skip if this exact item purchase was already logged directly via ConfirmCommoditiesPurchase
         local normName = itemName and tostring(itemName):lower() or ""
@@ -720,6 +735,40 @@ AM.Subscribe(function(event)
                     removed = removed + 1
                 else
                     table.insert(cleaned, tx)
+                end
+            end
+            if removed > 0 then
+                AM.region.ledger.txs = cleaned
+                txs = cleaned
+                needReplay = true
+            end
+        end
+
+        if not AM.region.ledgerCleanV171 then
+            AM.region.ledgerCleanV171 = true
+            local cleaned = {}
+            local removed = 0
+            local lastSale = nil
+            for _, tx in ipairs(txs) do
+                local drop = false
+                if tx and tx.kind == "BUY" and (tx.qty or 0) > 1 and (tx.gross or 0) <= (tx.qty or 0) then
+                    -- Bogus <=1c/unit Forever commodity buyer mail invoice
+                    drop = true
+                elseif tx and tx.kind == "SALE" and lastSale
+                    and lastSale.char == tx.char and lastSale.item == tx.item
+                    and (lastSale.qty or 1) == (tx.qty or 1)
+                    and (lastSale.cut or 0) == (tx.cut or 0)
+                    and (tx.deposit or 0) > 0
+                    and math.abs((tx.t or 0) - (lastSale.t or 0)) <= 15
+                    and ((lastSale.net or 0) - (tx.net or 0)) == (tx.deposit or 0) then
+                    -- Post-TakeInboxMoney duplicate SALE row missing refunded deposit
+                    drop = true
+                end
+                if drop then
+                    removed = removed + 1
+                else
+                    table.insert(cleaned, tx)
+                    if tx and tx.kind == "SALE" then lastSale = tx end
                 end
             end
             if removed > 0 then
