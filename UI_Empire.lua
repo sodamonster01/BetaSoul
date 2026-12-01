@@ -9,7 +9,8 @@ local state = UI.State
 local ledgerHorizon = 14        -- 1=24H, 7=7D, 14=14D, 30=30D, 0=ALL
 local ledgerCharFilter = "ALL"
 local ledgerView = "AUCTIONS"   -- AUCTIONS | TRADES | MOBS | FARM
-local ledgerMobMinKills = 1     -- 1 or 10
+local ledgerMobMinKills = 1     -- 1 or 10 (synced with AM.settings.hideUncalibratedMobs)
+local ledgerMobPruneArmedUntil = 0
 local ledgerTradeSort = "PROFIT" -- PROFIT | SPREAD | VOL
 local assetsHorizon = 30        -- 7=7D, 30=30D, 0=ALL
 
@@ -97,13 +98,44 @@ local function buildLedgerTab(parent)
     trdSortBtn:Hide()
     p._trdSortBtn = trdSortBtn
 
-    local mobFilterBtn = makeButton(bar, "ALL MOBS", 84, 22, function()
-        ledgerMobMinKills = (ledgerMobMinKills == 1) and 10 or 1
+    local mobFilterBtn = makeButton(bar, "HIDE <10", 74, 22, function()
+        local hideNow = not (AM.settings and AM.settings.hideUncalibratedMobs)
+        if AM.settings then AM.settings.hideUncalibratedMobs = hideNow end
+        ledgerMobMinKills = hideNow and 10 or 1
         UI.Refresh()
     end)
     mobFilterBtn:SetPoint("RIGHT", -6, 0)
     mobFilterBtn:Hide()
     p._mobFilterBtn = mobFilterBtn
+
+    local mobPruneBtn = makeButton(bar, "PRUNE <10", 84, 22, function()
+        if not (AM.MobLoot and AM.MobLoot.CountUncalibratedMobs) then return end
+        local cnt = AM.MobLoot.CountUncalibratedMobs(10)
+        if cnt <= 0 then
+            print("|cff38bdf8[Azeroth Meteorology]|r No uncalibrated (n<10) mobs to prune.")
+            ledgerMobPruneArmedUntil = 0
+            UI.Refresh()
+            return
+        end
+        local now = time()
+        if now <= ledgerMobPruneArmedUntil then
+            ledgerMobPruneArmedUntil = 0
+            local removed = AM.MobLoot.PruneUncalibratedMobs(10)
+            print(string.format("|cff38bdf8[Azeroth Meteorology]|r Pruned %d uncalibrated (n<10) mob entr%s.", removed, removed == 1 and "y" or "ies"))
+        else
+            ledgerMobPruneArmedUntil = now + 4
+            UI.Refresh()
+            C_Timer.After(4.1, function()
+                if ledgerMobPruneArmedUntil > 0 and time() > ledgerMobPruneArmedUntil then
+                    ledgerMobPruneArmedUntil = 0
+                    UI.RequestRefresh()
+                end
+            end)
+        end
+    end)
+    mobPruneBtn:SetPoint("RIGHT", mobFilterBtn, "LEFT", -4, 0)
+    mobPruneBtn:Hide()
+    p._mobPruneBtn = mobPruneBtn
 
     local sessBtn = makeButton(bar, "START SESSION", 104, 22, function()
         if AM.MobLoot then
@@ -200,6 +232,7 @@ local function buildAssetsTab(parent)
 
     local snapBtn = makeButton(bar, "REFRESH BAGS", 96, 22, function()
         AM.Ledger.SnapshotBags()
+        if AM.Ledger.QueryOwnedOrders then AM.Ledger.QueryOwnedOrders() end
         UI.Refresh()
     end)
     snapBtn:SetPoint("RIGHT", -6, 0)
@@ -279,6 +312,36 @@ local function buildAssetsTab(parent)
     return p
 end
 
+
+local function onLedgerRowDelClick(self)
+    if self._delMobID and AM.MobLoot and AM.MobLoot.DeleteMob then
+        AM.MobLoot.DeleteMob(self._delMobID)
+    elseif self._delNodeID and AM.MobLoot and AM.MobLoot.DeleteNode then
+        AM.MobLoot.DeleteNode(self._delNodeID)
+    elseif self._delSessionIdx and AM.MobLoot and AM.MobLoot.DeleteFarmSession then
+        AM.MobLoot.DeleteFarmSession(self._delSessionIdx)
+    end
+end
+
+local function ensureLedgerRow(p, i, rowW)
+    local r = p._rows[i]
+    if not r then
+        r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
+        r:SetSize(rowW, 24)
+        r._txt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r._txt:SetPoint("LEFT", 8, 0)
+        r._txt:SetFont(STANDARD_TEXT_FONT, 10, "")
+        r._amt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r._amt:SetPoint("RIGHT", -8, 0)
+        r._amt:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+        r._del = makeButton(r, "×", 18, 18, onLedgerRowDelClick)
+        r._del:SetPoint("RIGHT", -4, 0)
+        r._del._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+        r._del:Hide()
+        p._rows[i] = r
+    end
+    return r
+end
 
 local function onTradeRowEnter(self)
     local it = self._tradeData
@@ -361,6 +424,7 @@ local function refreshLedger(p)
     for _, b in pairs(p._hBtns) do b:SetShown(showTimeFilter) end
     if p._trdSortBtn then p._trdSortBtn:SetShown(isTrd) end
     p._mobFilterBtn:SetShown(isMobs)
+    if p._mobPruneBtn then p._mobPruneBtn:SetShown(isMobs) end
     p._sessBtn:SetShown(isFarm)
 
     local rowW = math.max(660, (p._scroll:GetWidth() or 760) - 6)
@@ -458,7 +522,8 @@ local function refreshLedger(p)
             r._tradeData = it
 
             r:SetSize(rowW, 30)
-            local borderCol = it.isTwoWay and ((it.unitSpread or 0) >= 0 and COLORS.emerald or COLORS.crimson) or COLORS.border
+            local borderCol = it.isTwoWay and ((it.unitSpread or 0) >= 0 and COLORS.emerald or COLORS.crimson)
+                or (it.isSmeltFlip and ((it.unitSpread or 0) >= 0 and COLORS.amber or COLORS.crimson) or COLORS.border)
             styleBox(r, COLORS.bg, borderCol)
             r:ClearAllPoints()
             r:SetPoint("TOPLEFT", 0, -(i - 1) * 32)
@@ -478,6 +543,9 @@ local function refreshLedger(p)
             if it.buyQty > 0 and it.avgBuy then
                 r._buy:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
                 r._buy:SetText(string.format("Buy %s |cff64748b(x%d)|r", AM.Core.FormatGold(it.avgBuy, true), it.buyQty))
+            elseif it.isSmeltFlip and it.smeltUnitCost then
+                r._buy:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+                r._buy:SetText(string.format("Smelt %s |cff64748b(%s)|r", AM.Core.FormatGold(it.smeltUnitCost, true), it.smeltLabel or "Ore"))
             else
                 r._buy:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
                 r._buy:SetText("Farmed / 0 bought")
@@ -498,6 +566,16 @@ local function refreshLedger(p)
                 r._spread:SetText(string.format("%s%s (%+.0f%%)", sg, AM.Core.FormatGold(it.unitSpread, true), it.spreadPct or 0))
 
                 local nVal = it.estFlipProfit or 0
+                local nc = (nVal >= 0) and COLORS.emerald or COLORS.crimson
+                r._net:SetTextColor(nc[1], nc[2], nc[3], 1)
+                r._net:SetText((nVal >= 0 and "+" or "") .. AM.Core.FormatGold(nVal, true))
+            elseif it.isSmeltFlip and it.unitSpread ~= nil then
+                local sc = (it.unitSpread >= 0) and COLORS.amber or COLORS.crimson
+                local sg = (it.unitSpread >= 0) and "+" or ""
+                r._spread:SetTextColor(sc[1], sc[2], sc[3], 1)
+                r._spread:SetText(string.format("SMELT %s%s (%+.0f%%)", sg, AM.Core.FormatGold(it.unitSpread, true), it.spreadPct or 0))
+
+                local nVal = it.estSmeltProfit or 0
                 local nc = (nVal >= 0) and COLORS.emerald or COLORS.crimson
                 r._net:SetTextColor(nc[1], nc[2], nc[3], 1)
                 r._net:SetText((nVal >= 0 and "+" or "") .. AM.Core.FormatGold(nVal, true))
@@ -579,6 +657,7 @@ local function refreshLedger(p)
                     left = string.format("|cff64748b#%d|r  %s%s  [|cff38bdf8%d veins|r]%s", idx, nd.name, zStr, nd.veins, topStr),
                     right = "~" .. AM.Core.FormatGold(nd.evPerVein, true) .. " / vein",
                     color = COLORS.emerald,
+                    delNodeID = nd.objID,
                 })
             end
         end
@@ -601,18 +680,7 @@ local function refreshLedger(p)
         local shown = math.min(#lines, 80)
         for i = 1, shown do
             local ln = lines[i]
-            local r = p._rows[i]
-            if not r then
-                r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
-                r:SetSize(rowW, 24)
-                r._txt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                r._txt:SetPoint("LEFT", 8, 0)
-                r._txt:SetFont(STANDARD_TEXT_FONT, 10, "")
-                r._amt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                r._amt:SetPoint("RIGHT", -8, 0)
-                r._amt:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
-                p._rows[i] = r
-            end
+            local r = ensureLedgerRow(p, i, rowW)
             r:SetSize(rowW, 24)
             if ln.isHeader then
                 styleBox(r, COLORS.panel, COLORS.border)
@@ -630,6 +698,23 @@ local function refreshLedger(p)
             local c = ln.color or COLORS.muted
             r._amt:SetTextColor(c[1], c[2], c[3], 1)
             r._amt:SetText(ln.right or "")
+            r._amt:ClearAllPoints()
+            if ln.delSession then
+                r._amt:SetPoint("RIGHT", -28, 0)
+                r._del._delMobID = nil
+                r._del._delNodeID = nil
+                r._del._delSessionIdx = ln.delSession
+                r._del:Show()
+            elseif ln.delNodeID then
+                r._amt:SetPoint("RIGHT", -28, 0)
+                r._del._delMobID = nil
+                r._del._delNodeID = ln.delNodeID
+                r._del._delSessionIdx = nil
+                r._del:Show()
+            else
+                r._amt:SetPoint("RIGHT", -8, 0)
+                r._del:Hide()
+            end
             r:Show()
         end
         p._content:SetHeight(math.max(1, shown * 26))
@@ -637,9 +722,24 @@ local function refreshLedger(p)
     end
 
     if isMobs then
-        p._subLbl:SetText("Best mobs by observed coin + live AH loot value / kill")
-        p._mobFilterBtn._label:SetText(ledgerMobMinKills >= 10 and "10+ KILLS" or "ALL MOBS")
-        p._mobFilterBtn:SetActive(ledgerMobMinKills >= 10)
+        local hideUncal = (AM.settings and AM.settings.hideUncalibratedMobs) and true or false
+        ledgerMobMinKills = hideUncal and 10 or 1
+        p._subLbl:SetText("Best mobs by coin + AH loot/kill")
+        p._mobFilterBtn._label:SetText(hideUncal and "10+ ONLY" or "ALL MOBS")
+        p._mobFilterBtn:SetActive(hideUncal)
+        if p._mobPruneBtn then
+            local uncalN = (AM.MobLoot and AM.MobLoot.CountUncalibratedMobs) and AM.MobLoot.CountUncalibratedMobs(10) or 0
+            local armed = (ledgerMobPruneArmedUntil > 0 and time() <= ledgerMobPruneArmedUntil and uncalN > 0)
+            if armed then
+                p._mobPruneBtn._label:SetText("CONFIRM (" .. uncalN .. ")")
+                p._mobPruneBtn:SetActive(true)
+                p._mobPruneBtn:SetBackdropBorderColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
+                p._mobPruneBtn._label:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
+            else
+                p._mobPruneBtn._label:SetText(uncalN > 0 and ("PRUNE <10 (" .. uncalN .. ")") or "PRUNE <10")
+                p._mobPruneBtn:SetActive(false)
+            end
+        end
         p._chart:Hide()
         p._scroll:ClearAllPoints()
         p._scroll:SetPoint("TOPLEFT", p._kpiStrip, "BOTTOMLEFT", 0, -8)
@@ -675,18 +775,7 @@ local function refreshLedger(p)
         local shown = math.min(#data.mobs, 80)
         for i = 1, shown do
             local m = data.mobs[i]
-            local r = p._rows[i]
-            if not r then
-                r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
-                r:SetSize(rowW, 24)
-                r._txt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                r._txt:SetPoint("LEFT", 8, 0)
-                r._txt:SetFont(STANDARD_TEXT_FONT, 10, "")
-                r._amt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                r._amt:SetPoint("RIGHT", -8, 0)
-                r._amt:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
-                p._rows[i] = r
-            end
+            local r = ensureLedgerRow(p, i, rowW)
             local isMostWanted = (mostWantedID ~= nil and m.npcID == mostWantedID)
             r:SetSize(rowW, 24)
             styleBox(r, isMostWanted and COLORS.panelHi or COLORS.bg, isMostWanted and COLORS.amber or COLORS.border)
@@ -703,6 +792,12 @@ local function refreshLedger(p)
             local vc = isMostWanted and COLORS.amber or (m.calibrated and COLORS.emerald or COLORS.amber)
             r._amt:SetTextColor(vc[1], vc[2], vc[3], 1)
             r._amt:SetText("~" .. AM.Core.FormatGold(m.evPerKill, true) .. " / kill")
+            r._amt:ClearAllPoints()
+            r._amt:SetPoint("RIGHT", -28, 0)
+            r._del._delMobID = m.npcID
+            r._del._delNodeID = nil
+            r._del._delSessionIdx = nil
+            r._del:Show()
             r:Show()
         end
         p._content:SetHeight(math.max(1, shown * 26))
@@ -741,18 +836,7 @@ local function refreshLedger(p)
     local shown = math.min(n, 80)
     for i = 1, shown do
         local tx = txs[n - i + 1] -- newest first
-        local r = p._rows[i]
-        if not r then
-            r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
-            r:SetSize(rowW, 22)
-            r._txt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r._txt:SetPoint("LEFT", 8, 0)
-            r._txt:SetFont(STANDARD_TEXT_FONT, 10, "")
-            r._amt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r._amt:SetPoint("RIGHT", -8, 0)
-            r._amt:SetFont(STANDARD_TEXT_FONT, 10, "")
-            p._rows[i] = r
-        end
+        local r = ensureLedgerRow(p, i, rowW)
         r:SetSize(rowW, 22)
         styleBox(r, COLORS.bg, COLORS.border)
         r:ClearAllPoints()
@@ -770,6 +854,9 @@ local function refreshLedger(p)
         local c = (tx.kind == "SALE") and COLORS.emerald or COLORS.crimson
         r._amt:SetTextColor(c[1], c[2], c[3], 1)
         r._amt:SetText((tx.kind == "SALE" and "+" or "-") .. AM.Core.FormatGold(tx.kind == "SALE" and (tx.net or tx.gross) or tx.gross))
+        r._amt:ClearAllPoints()
+        r._amt:SetPoint("RIGHT", -8, 0)
+        if r._del then r._del:Hide() end
         r:Show()
     end
     p._content:SetHeight(math.max(1, shown * 24))

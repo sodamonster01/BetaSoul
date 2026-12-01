@@ -1,4 +1,4 @@
-# Azeroth Meteorology — HANDOFF (v2.2.0)
+# Azeroth Meteorology — HANDOFF (v2.3.0)
 
 **Target Client:** World of Warcraft: Forever (`1.60.1`, `## Interface: 16001`)  
 **Live Workspace Path:** `World of Warcraft/_forever_/Interface/AddOns/AzerothMeteorology/`  
@@ -121,6 +121,10 @@
   - `Ledger.lua`: Replaced `MY TRADES` linear `itemCache` scan with an $O(1)$ lazily-cached `nameMetaCache` (invalidated on `DB_READY`/`ITEM_CACHE_UPDATED`/`WATCHLIST_CHANGED`/`FULL_SCAN_COMPLETE`), and added automatic **`Ledger.CompactOldTransactions(90)`** on login (rolls transactions >90d into lossless daily per-item summaries & prunes >45d mail dedupe keys so SavedVariables stay lean forever).
   - `UI.lua` + `UI_Market.lua` + `UI_Trade.lua` + `UI_Empire.lua` + `UI_Gear.lua`: Eliminated **all 44 per-refresh closure allocations** across every UI tab (all row `OnEnter`/`OnLeave`/`OnClick` handlers bound once at frame creation) and upgraded `UI.StyleBox` to apply a shared `BACKDROP_SOLID` once per frame with RGBA equality skipping (zero NineSlice rebuilds on unchanged rows).
   - `Chart.lua` + `UI_Empire.lua`: Added **`7D | 30D | ALL`** timeframe buttons to the `ASSETS` Net Worth curve, plotted the amber **`Bag & Bank Assets`** trend line alongside **Total Net Worth** and **Wallet Gold**, and added live period gain (`+Xg (+Y%)`) to the chart legend.
+- **v2.3.0 (Ore-to-Bar Smelt Cost Basis & Mob EV Prune Controls):**
+  - `Ledger.lua` + `Tooltips.lua` + `UI_Empire.lua`: Added `Ledger.GetSmeltCostBasis` linking your personal ore buy averages into smelted bar/alloy P&L (`Copper`, `Tin`, `Bronze`, `Silver`, `Iron`, `Steel` w/ Coal cap, `Gold`, `Mithril`, `Truesilver`, `Thorium`). Bars sold from bought ore now display amber **`Smelt Xs (Ore)`** cost basis and **`SMELT +XXc (+YY%)`** spread in `LEDGER -> MY TRADES` plus **`Your Smelt Cost`** & **`Smelt +XXc/ea`** on item tooltips instead of being mislabeled as `FARMED`.
+  - `MobLoot.lua` + `UI_Empire.lua`: Added per-row **`×`** prune buttons on `LEDGER -> MOB EV` (and `GATHERING NODES` & saved Farm Sessions in `FARM & NODES`), persistent **`10+ ONLY` / `ALL MOBS`** toggle (`AM.settings.hideUncalibratedMobs`), and a two-click safe **`PRUNE <10 (N)`** button (4s armed confirmation) to permanently clean uncalibrated `n < 10` mobs from SavedVariables.
+  - `Ledger.lua` + `UI.lua` + `UI_Empire.lua`: Fixed WoW 12.x/Forever commodity `GetOwnedAuctionInfo` unit-price bug (where `buyoutAmount` is per-unit, not stack total — previously dividing multi-unit commodity listings by `qty` and severely undercounting `ACTIVE AH ORDERS` & `TOTAL NET WORTH`!) with a one-time `ownedOrdersUnitFixV230` repair, plus auto-refreshing owned orders on `AUCTION_HOUSE_AUCTION_CREATED`, AH bag changes, `ASSETS` tab open, and `REFRESH BAGS`.
 
 ---
 

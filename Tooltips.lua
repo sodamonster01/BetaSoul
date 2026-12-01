@@ -31,8 +31,9 @@ local function appendMarketLines(tooltip, itemID)
     local itemName = AM.Core.GetItemInfo(itemID)
     local basis = (AM.Ledger and AM.Ledger.GetPurchaseBasis) and AM.Ledger.GetPurchaseBasis(itemID, itemName) or nil
     local sale = (AM.Ledger and AM.Ledger.GetSaleStats) and AM.Ledger.GetSaleStats(itemID, itemName) or nil
+    local smeltBasis = (not basis) and (AM.Ledger and AM.Ledger.GetSmeltCostBasis) and AM.Ledger.GetSmeltCostBasis(itemID, itemName) or nil
     local de = (AM.Stats and AM.Stats.GetDisenchantValue) and AM.Stats.GetDisenchantValue(itemID) or nil
-    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not sale) and (not de) then return end
+    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not sale) and (not smeltBasis) and (not de) then return end
     sum = sum or {}
 
     tooltip:AddLine(" ")
@@ -202,6 +203,25 @@ local function appendMarketLines(tooltip, itemID)
         end
     end
 
+    if (not myAvgBuy) and smeltBasis and smeltBasis.unitCost and smeltBasis.unitCost > 0 then
+        local leftSmelt = string.format("  Your Smelt Cost: %s (%s)", AM.Core.FormatGoldColored(smeltBasis.unitCost), smeltBasis.label)
+        if sum.min and sum.min > 0 then
+            local netAh = math.floor(sum.min * 0.95)
+            local diff = netAh - smeltBasis.unitCost
+            local pct = (diff / smeltBasis.unitCost) * 100
+            local sign = diff >= 0 and "+" or ""
+            local pR, pG, pB = (diff >= 0) and 0.20 or 0.96, (diff >= 0) and 0.83 or 0.36, (diff >= 0) and 0.60 or 0.36
+            tooltip:AddDoubleLine(
+                leftSmelt,
+                string.format("%s%s (%+.0f%% net AH)", sign, AM.Core.FormatGold(diff, true), pct),
+                0.96, 0.72, 0.25,
+                pR, pG, pB
+            )
+        else
+            tooltip:AddLine(leftSmelt, 0.96, 0.72, 0.25)
+        end
+    end
+
     if sale and sale.avgNet and sale.avgNet > 0 then
         local sQty = tonumber(sale.totalQty) or 1
         local leftSale = string.format("  Your Sell Avg: %s (x%d net)", AM.Core.FormatGoldColored(sale.avgNet), sQty)
@@ -229,6 +249,18 @@ local function appendMarketLines(tooltip, itemID)
             tooltip:AddDoubleLine(
                 leftSale,
                 string.format("~%s%s/ea (%+.0f%% avg)", sign, AM.Core.FormatGold(spread, true), spPct),
+                0.75, 0.82, 0.90,
+                sR, sG, sB
+            )
+        elseif smeltBasis and smeltBasis.unitCost and smeltBasis.unitCost > 0 then
+            -- Smelted bar sold against personal ore buy average
+            local spread = sale.avgNet - smeltBasis.unitCost
+            local spPct = (spread / smeltBasis.unitCost) * 100
+            local sign = spread >= 0 and "+" or ""
+            local sR, sG, sB = (spread >= 0) and 0.20 or 0.96, (spread >= 0) and 0.83 or 0.36, (spread >= 0) and 0.60 or 0.36
+            tooltip:AddDoubleLine(
+                leftSale,
+                string.format("Smelt %s%s/ea (%+.0f%%)", sign, AM.Core.FormatGold(spread, true), spPct),
                 0.75, 0.82, 0.90,
                 sR, sG, sB
             )

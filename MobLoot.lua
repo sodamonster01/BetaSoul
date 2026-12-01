@@ -661,6 +661,65 @@ mlFrame:SetScript("OnEvent", function(_, event, unit, target)
     end
 end)
 
+function MobLoot.DeleteMob(npcID)
+    if not AM.region or type(AM.region.mobLoot) ~= "table" or not npcID then return false end
+    if AM.region.mobLoot[npcID] then
+        AM.region.mobLoot[npcID] = nil
+        AM.Publish("MOB_LOOT_UPDATED")
+        return true
+    end
+    return false
+end
+
+function MobLoot.CountUncalibratedMobs(minKills)
+    minKills = minKills or 10
+    if not AM.region or type(AM.region.mobLoot) ~= "table" then return 0 end
+    local n = 0
+    for _, rec in pairs(AM.region.mobLoot) do
+        if type(rec) == "table" and (rec.kills or 0) < minKills then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+function MobLoot.PruneUncalibratedMobs(minKills)
+    minKills = minKills or 10
+    if not AM.region or type(AM.region.mobLoot) ~= "table" then return 0 end
+    local removed = 0
+    for npcID, rec in pairs(AM.region.mobLoot) do
+        if type(rec) == "table" and (rec.kills or 0) < minKills then
+            AM.region.mobLoot[npcID] = nil
+            removed = removed + 1
+        end
+    end
+    if removed > 0 then
+        AM.Publish("MOB_LOOT_UPDATED")
+    end
+    return removed
+end
+
+function MobLoot.DeleteNode(objID)
+    if not AM.region or type(AM.region.nodeLoot) ~= "table" or not objID then return false end
+    if AM.region.nodeLoot[objID] then
+        AM.region.nodeLoot[objID] = nil
+        AM.Publish("MOB_LOOT_UPDATED")
+        return true
+    end
+    return false
+end
+
+function MobLoot.DeleteFarmSession(idx)
+    if not AM.region or type(AM.region.farmSessions) ~= "table" then return false end
+    idx = tonumber(idx)
+    if idx and idx >= 1 and idx <= #AM.region.farmSessions then
+        table.remove(AM.region.farmSessions, idx)
+        AM.Publish("MOB_LOOT_UPDATED")
+        return true
+    end
+    return false
+end
+
 -- One-time fix for pre-v1.3.4 nodeLoot rows doubled by LOOT_READY + LOOT_OPENED firing on the same tap
 AM.Subscribe(function(event)
     if event == "DB_READY" and AM.region and type(AM.region.nodeLoot) == "table" and not AM.region.nodeLootFixedV134 then

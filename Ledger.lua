@@ -383,6 +383,77 @@ function Ledger.GetSaleStats(itemID, itemName)
     return nil
 end
 
+-- Personal Ore -> Bar / Alloy Smelt Cost-Basis Linking
+-- Links your personal ore buy averages into smelted bar profitability so bars aren't
+-- mislabeled as pure "FARMED" when you bought the underlying ore to smelt & flip.
+local SMELT_RECIPES = {
+    ["copper bar"]     = { label = "Copper Ore",  inputs = { { id = 2770,  name = "copper ore",     qty = 1 } } },
+    ["tin bar"]        = { label = "Tin Ore",     inputs = { { id = 2771,  name = "tin ore",        qty = 1 } } },
+    ["bronze bar"]     = { label = "Cu+Sn",       inputs = { { id = 2770,  name = "copper ore",     qty = 0.5 }, { id = 2771, name = "tin ore", qty = 0.5 } } },
+    ["silver bar"]     = { label = "Silver Ore",  inputs = { { id = 2775,  name = "silver ore",     qty = 1 } } },
+    ["iron bar"]       = { label = "Iron Ore",    inputs = { { id = 2772,  name = "iron ore",       qty = 1 } } },
+    ["steel bar"]      = { label = "Iron+Coal",   inputs = { { id = 2772,  name = "iron ore",       qty = 1 }, { id = 3857, name = "coal", qty = 1, vendorCap = 500 } } },
+    ["gold bar"]       = { label = "Gold Ore",    inputs = { { id = 2776,  name = "gold ore",       qty = 1 } } },
+    ["mithril bar"]    = { label = "Mithril Ore", inputs = { { id = 3858,  name = "mithril ore",    qty = 1 } } },
+    ["truesilver bar"] = { label = "Truesilver",  inputs = { { id = 7911,  name = "truesilver ore", qty = 1 } } },
+    ["thorium bar"]    = { label = "Thorium Ore", inputs = { { id = 10620, name = "thorium ore",    qty = 1 } } },
+}
+local SMELT_BY_ID = {
+    [2840]  = "copper bar",
+    [3576]  = "tin bar",
+    [2841]  = "bronze bar",
+    [2842]  = "silver bar",
+    [3575]  = "iron bar",
+    [3859]  = "steel bar",
+    [3577]  = "gold bar",
+    [3860]  = "mithril bar",
+    [6037]  = "truesilver bar",
+    [12359] = "thorium bar",
+}
+
+function Ledger.GetSmeltCostBasis(itemID, itemName)
+    if not AM.region then return nil end
+    local key = (tonumber(itemID) and SMELT_BY_ID[tonumber(itemID)])
+        or (type(itemName) == "string" and SMELT_RECIPES[itemName:lower()] and itemName:lower())
+    local recipe = key and SMELT_RECIPES[key]
+    if not recipe then return nil end
+
+    local totalCost = 0
+    local primaryBoughtQty = 0
+    local hasPersonalOreBuy = false
+    for idx, inp in ipairs(recipe.inputs) do
+        local pb = Ledger.GetPurchaseBasis(inp.id, inp.name)
+        local unit = pb and ((pb.avgUnit and pb.avgUnit > 0) and pb.avgUnit or pb.lastUnit) or nil
+        if unit and unit > 0 then
+            if idx == 1 or not inp.vendorCap then
+                hasPersonalOreBuy = true
+                primaryBoughtQty = primaryBoughtQty + (tonumber(pb.totalQty) or 0)
+            end
+            if inp.vendorCap and unit > inp.vendorCap then
+                unit = inp.vendorCap
+            end
+        elseif inp.vendorCap then
+            unit = inp.vendorCap
+        else
+            -- Missing personal buy for secondary alloy ore: fall back to live realm price if known
+            local live = AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(inp.id) or nil
+            if live and live > 0 then
+                unit = live
+            else
+                return nil
+            end
+        end
+        totalCost = totalCost + (unit * inp.qty)
+    end
+    if not hasPersonalOreBuy or totalCost <= 0 then return nil end
+
+    return {
+        unitCost = math.floor(totalCost + 0.5),
+        label = recipe.label,
+        boughtQty = primaryBoughtQty,
+    }
+end
+
 -- O(1) lazily-cached name -> { id, icon } lookup for LEDGER -> MY TRADES rows
 local nameMetaCache = nil
 
@@ -534,6 +605,17 @@ function Ledger.GetAllPersonalTrades(horizonDays, charFilter, sortBy)
             if not out.bestItem or (r.estFlipProfit or -999999999) > (out.bestItem.estFlipProfit or -999999999) then
                 out.bestItem = r
             end
+        elseif r.sellQty > 0 and r.avgSellNet and r.avgSellNet > 0 then
+            local smelt = Ledger.GetSmeltCostBasis(r.itemID, r.name)
+            if smelt and smelt.unitCost and smelt.unitCost > 0 then
+                r.isSmeltFlip = true
+                r.smeltUnitCost = smelt.unitCost
+                r.smeltLabel = smelt.label
+                r.smeltOreQty = smelt.boughtQty
+                r.unitSpread = r.avgSellNet - smelt.unitCost
+                r.spreadPct = (r.unitSpread / smelt.unitCost) * 100
+                r.estSmeltProfit = r.unitSpread * r.sellQty
+            end
         end
         table.insert(out.items, r)
     end
@@ -550,9 +632,9 @@ function Ledger.GetAllPersonalTrades(horizonDays, charFilter, sortBy)
             if sa ~= sb then return sa > sb end
         elseif sortBy == "VOL" then
             if a.totalVol ~= b.totalVol then return a.totalVol > b.totalVol end
-        else -- PROFIT (default: two-way flips by profit, then highest net sales)
-            local pa = a.isTwoWay and (a.estFlipProfit or 0) or (a.sellNetTotal - a.buyTotal * 0.25)
-            local pb2 = b.isTwoWay and (b.estFlipProfit or 0) or (b.sellNetTotal - b.buyTotal * 0.25)
+        else -- PROFIT (default: two-way flips & smelt flips by profit, then highest net sales)
+            local pa = a.isTwoWay and (a.estFlipProfit or 0) or (a.isSmeltFlip and (a.estSmeltProfit or 0) or (a.sellNetTotal - a.buyTotal * 0.25))
+            local pb2 = b.isTwoWay and (b.estFlipProfit or 0) or (b.isSmeltFlip and (b.estSmeltProfit or 0) or (b.sellNetTotal - b.buyTotal * 0.25))
             if pa ~= pb2 then return pa > pb2 end
         end
         return (a.lastT or 0) > (b.lastT or 0)
@@ -797,11 +879,22 @@ end
 -- =========================================================================
 -- 3. ACTIVE ORDERS MONITOR (Owned Auctions across Characters)
 -- =========================================================================
+local ownedQueryPending = false
+
 function Ledger.QueryOwnedOrders()
     if not AM.Scanner or not AM.Scanner.GetStatus().ahOpen then return end
     if C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then
         pcall(C_AuctionHouse.QueryOwnedAuctions, {})
     end
+end
+
+local function requestOwnedOrdersRefresh()
+    if ownedQueryPending then return end
+    ownedQueryPending = true
+    C_Timer.After(0.6, function()
+        ownedQueryPending = false
+        Ledger.QueryOwnedOrders()
+    end)
 end
 
 local function captureOwnedAuctions()
@@ -814,9 +907,11 @@ local function captureOwnedAuctions()
         local info = C_AuctionHouse.GetOwnedAuctionInfo(i)
         if info and info.status == 0 and info.itemKey and info.itemKey.itemID then -- 0 = Active
             local itemID = info.itemKey.itemID
-            local qty = info.quantity or 1
-            local totalBuy = info.buyoutAmount or info.bidAmount or 0
-            local unit = (qty > 0) and math.floor(totalBuy / qty + 0.5) or totalBuy
+            local qty = math.max(1, tonumber(info.quantity) or 1)
+            -- In WoW 12.x / Forever C_AuctionHouse, buyoutAmount is per-unit for commodities
+            -- (and qty == 1 for non-commodity gear), so total listing value is unit * qty.
+            local unit = info.buyoutAmount or info.bidAmount or 0
+            local totalBuy = unit * qty
             local name, _, _, _, _, _, _, _, _, icon = AM.Core.GetItemInfo(itemID)
             table.insert(list, {
                 auctionID = info.auctionID,
@@ -940,6 +1035,7 @@ evFrame:RegisterEvent("BANKFRAME_OPENED")
 evFrame:RegisterEvent("BANKFRAME_CLOSED")
 evFrame:RegisterEvent("OWNED_AUCTIONS_UPDATED")
 evFrame:RegisterEvent("AUCTION_HOUSE_SHOW")
+pcall(evFrame.RegisterEvent, evFrame, "AUCTION_HOUSE_AUCTION_CREATED")
 evFrame:RegisterEvent("PLAYER_MONEY")
 evFrame:RegisterEvent("COMMODITY_PURCHASE_SUCCEEDED")
 
@@ -949,6 +1045,9 @@ evFrame:SetScript("OnEvent", function(_, event)
     elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
         Ledger.SnapshotWallet()
         C_Timer.After(0.5, Ledger.SnapshotBags)
+        if event == "BAG_UPDATE_DELAYED" and AM.Scanner and AM.Scanner.GetStatus().ahOpen then
+            requestOwnedOrdersRefresh()
+        end
     elseif event == "BANKFRAME_OPENED" then
         bankOpen = true
         C_Timer.After(0.3, Ledger.SnapshotBank)
@@ -956,6 +1055,8 @@ evFrame:SetScript("OnEvent", function(_, event)
         bankOpen = false
     elseif event == "AUCTION_HOUSE_SHOW" then
         C_Timer.After(1.2, Ledger.QueryOwnedOrders)
+    elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
+        requestOwnedOrdersRefresh()
     elseif event == "OWNED_AUCTIONS_UPDATED" then
         captureOwnedAuctions()
     elseif event == "PLAYER_MONEY" and not pendingBuy then
@@ -1218,6 +1319,21 @@ AM.Subscribe(function(event)
             for _, tx in ipairs(txs) do
                 if tx and tx.kind == "SALE" and tx.item then
                     Ledger.RecordSaleStats(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.net, tx.cut, tx.deposit, tx.t, tx.costBasis, tx.realizedProfit, tx.flipQty)
+                end
+            end
+        end
+
+        -- One-time repair for pre-v2.3.0 commodity ownedOrders where unitPrice was divided by qty
+        if not AM.region.ownedOrdersUnitFixV230 and type(AM.region.ownedOrders) == "table" then
+            AM.region.ownedOrdersUnitFixV230 = true
+            for _, olist in pairs(AM.region.ownedOrders) do
+                if type(olist) == "table" then
+                    for _, o in ipairs(olist) do
+                        if type(o) == "table" and (o.qty or 1) > 1 and (o.totalPrice or 0) > 0 and (o.unitPrice or 0) < o.totalPrice then
+                            o.unitPrice = o.totalPrice
+                            o.totalPrice = o.unitPrice * o.qty
+                        end
+                    end
                 end
             end
         end

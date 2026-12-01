@@ -366,7 +366,7 @@ local function createMainFrame()
         local key, label = td[1], td[2]
         local tb = makeButton(tabBar, label, 74, 22, function()
             state.activeTab = key
-            if key == "ORDERS" then AM.Ledger.QueryOwnedOrders() end
+            if key == "ORDERS" or key == "ASSETS" then AM.Ledger.QueryOwnedOrders() end
             UI.Refresh()
         end)
         if not prevT then
