@@ -136,10 +136,11 @@ function Chart.Create(parent)
         f:Redraw()
     end
 
-    function f:SetNetWorth(points)
+    function f:SetNetWorth(points, horizonLabel)
         f._analysis = nil
         f._cashflow = nil
         f._networth = points
+        f._networthHorizon = horizonLabel
         f:Redraw()
     end
 
@@ -187,13 +188,14 @@ function Chart.Create(parent)
             end
 
             local n = #pts
-            local prevX, prevT, prevW = nil, nil, nil
+            local prevX, prevT, prevW, prevA = nil, nil, nil, nil
             local hoverPts = {}
             for i = 1, n do
                 local pt = pts[i]
                 local x = (n == 1) and (plotX0 + plotW * 0.5) or (plotX0 + ((i - 1) / (n - 1)) * plotW)
                 local yt = mapNW(pt.total)
                 local yw = mapNW(pt.wallet)
+                local ya = mapNW(pt.assets)
                 hoverPts[i] = { x = x, y = yt, kind = "NETWORTH", point = pt }
                 local d = dotPool:Acquire()
                 d:ClearAllPoints()
@@ -206,13 +208,18 @@ function Chart.Create(parent)
                     segT:SetColorTexture(0.20, 0.83, 0.60, 0.95)
                     segT:SetStartPoint("BOTTOMLEFT", f, prevX, prevT)
                     segT:SetEndPoint("BOTTOMLEFT", f, x, yt)
+                    local segA = linePool:Acquire()
+                    segA:SetThickness(1.5)
+                    segA:SetColorTexture(0.96, 0.62, 0.04, 0.80)
+                    segA:SetStartPoint("BOTTOMLEFT", f, prevX, prevA)
+                    segA:SetEndPoint("BOTTOMLEFT", f, x, ya)
                     local segW = linePool:Acquire()
                     segW:SetThickness(1.5)
                     segW:SetColorTexture(0.22, 0.74, 0.97, 0.75)
                     segW:SetStartPoint("BOTTOMLEFT", f, prevX, prevW)
                     segW:SetEndPoint("BOTTOMLEFT", f, x, yw)
                 end
-                prevX, prevT, prevW = x, yt, yw
+                prevX, prevT, prevW, prevA = x, yt, yw, ya
             end
             f._points = hoverPts
 
@@ -232,11 +239,23 @@ function Chart.Create(parent)
                 end
             end
 
+            local deltaStr = ""
+            if n >= 2 then
+                local firstT = pts[1].total or 0
+                local lastT = pts[n].total or 0
+                local diff = lastT - firstT
+                local sign = diff >= 0 and "+" or ""
+                local dc = diff >= 0 and "|cff34d399" or "|cfff87171"
+                local pctStr = (firstT > 0) and string.format(" (%+.0f%%)", (diff / firstT) * 100) or ""
+                local hLbl = f._networthHorizon and (" " .. f._networthHorizon) or ""
+                deltaStr = string.format("   %s%s%s%s%s|r", dc, sign, AM.Core.FormatGold(diff, true), pctStr, hLbl)
+            end
+
             local leg = labelPool:Acquire()
             leg:ClearAllPoints()
             leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
             leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
-            leg:SetText("|cff34d399— Total Net Worth|r   |cff38bdf8— Wallet Gold (All Chars)|r   |cff64748b(hover for daily breakdown)|r")
+            leg:SetText("|cff34d399— Net Worth|r   |cfff59e0b— Assets|r   |cff38bdf8— Wallet|r" .. deltaStr .. "   |cff64748b(hover for daily)|r")
             return
         end
 

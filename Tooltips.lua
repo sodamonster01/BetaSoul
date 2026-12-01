@@ -205,14 +205,30 @@ local function appendMarketLines(tooltip, itemID)
     if sale and sale.avgNet and sale.avgNet > 0 then
         local sQty = tonumber(sale.totalQty) or 1
         local leftSale = string.format("  Your Sell Avg: %s (x%d net)", AM.Core.FormatGoldColored(sale.avgNet), sQty)
-        if myAvgBuy and myAvgBuy > 0 then
+        local fQty = tonumber(sale.flipQty) or 0
+        local fCost = tonumber(sale.flipCost) or 0
+        local fProfit = tonumber(sale.flipProfit) or 0
+        if fQty > 0 and fCost > 0 then
+            -- Honest realized open-lot flip P&L (only counts units you actually bought, never inflated by farmed stock)
+            local perUnit = math.floor((fProfit / fQty) + 0.5)
+            local fPct = (fProfit / fCost) * 100
+            local sign = perUnit >= 0 and "+" or ""
+            local sR, sG, sB = (fProfit >= 0) and 0.20 or 0.96, (fProfit >= 0) and 0.83 or 0.36, (fProfit >= 0) and 0.60 or 0.36
+            tooltip:AddDoubleLine(
+                leftSale,
+                string.format("Flip %s%s/ea (%+.0f%% · x%d)", sign, AM.Core.FormatGold(perUnit, true), fPct, fQty),
+                0.75, 0.82, 0.90,
+                sR, sG, sB
+            )
+        elseif myAvgBuy and myAvgBuy > 0 then
+            -- Proxy spread when no matched flip lot exists yet (e.g. sold farmed stock before buying)
             local spread = sale.avgNet - myAvgBuy
             local spPct = (spread / myAvgBuy) * 100
             local sign = spread >= 0 and "+" or ""
             local sR, sG, sB = (spread >= 0) and 0.20 or 0.96, (spread >= 0) and 0.83 or 0.36, (spread >= 0) and 0.60 or 0.36
             tooltip:AddDoubleLine(
                 leftSale,
-                string.format("%s%s/ea (%+.0f%%)", sign, AM.Core.FormatGold(spread, true), spPct),
+                string.format("~%s%s/ea (%+.0f%% avg)", sign, AM.Core.FormatGold(spread, true), spPct),
                 0.75, 0.82, 0.90,
                 sR, sG, sB
             )

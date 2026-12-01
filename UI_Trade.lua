@@ -388,6 +388,55 @@ local function buildKeepersTab(parent)
 end
 
 
+local function onSellIgnClick(self)
+    local item = self._item
+    if item then AM.Core.ToggleIgnoreSell(item.id) end
+end
+
+local function onSellListClick(self)
+    local item = self._item
+    local ev = self._ev
+    if not item or not ev then return end
+    if not ev.listPrice then
+        AM.Scanner.ScanSingle(item.id)
+        return
+    end
+    local _, msg = AM.Core.PostBagItem(item, ev.listPrice, self._dur or 2)
+    print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+end
+
+local function onOrderCancelClick(self)
+    if self._auctionID then
+        AM.Ledger.CancelOrder(self._auctionID)
+    end
+end
+
+local function onAnalyticsSubClick(self)
+    if self._subName then
+        analyticsSub = self._subName
+        UI.Refresh()
+    end
+end
+
+local function onAnalyticsTrackClick(self)
+    local id = self._itemID
+    if not id then return end
+    if AM.region.watchlist[id] then
+        state.selectedKey = id
+        state.activeTab = "MARKET"
+        UI.Refresh()
+    else
+        AM.Core.AddWatchItem(id)
+        UI.Refresh()
+    end
+end
+
+local function onKeeperToggleClick(self)
+    if self._itemID then
+        AM.Core.ToggleIgnoreSell(self._itemID)
+    end
+end
+
 local function refreshSell(p)
     local dur = AM.settings.sellDuration or 2
     local skipBait = AM.settings.skipBait and true or false
@@ -474,10 +523,13 @@ local function refreshSell(p)
             r._guard = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r._guard:SetPoint("RIGHT", r, "RIGHT", -96, 0)
             r._guard:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
-            r._ignBtn = makeButton(r, "×", 20, 22, nil)
+            r._ignBtn = makeButton(r, "×", 20, 22, onSellIgnClick)
             r._ignBtn:SetPoint("RIGHT", -6, 0)
-            r._listBtn = makeButton(r, "List", 62, 22, nil)
+            r._listBtn = makeButton(r, "List", 62, 22, onSellListClick)
             r._listBtn:SetPoint("RIGHT", r._ignBtn, "LEFT", -4, 0)
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", UI.ShowItemTooltip)
+            r:SetScript("OnLeave", UI.HideTooltip)
             p._rows[i] = r
         end
 
@@ -485,17 +537,7 @@ local function refreshSell(p)
         styleBox(r, COLORS.bg, isIgn and COLORS.amber or COLORS.border)
         r:ClearAllPoints()
         r:SetPoint("TOPLEFT", 0, -(i - 1) * 37)
-        r:EnableMouse(true)
-        r:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            if GameTooltip.SetItemByID then
-                GameTooltip:SetItemByID(item.id)
-            else
-                GameTooltip:SetHyperlink("item:" .. tostring(item.id))
-            end
-            GameTooltip:Show()
-        end)
-        r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        r._tooltipItemID = item.id
         r._ico:SetTexture(item.icon)
         local expCount = (AM.Ledger and AM.Ledger.GetExpiredCount) and AM.Ledger.GetExpiredCount(item.name) or 0
         local expTag = ""
@@ -542,17 +584,10 @@ local function refreshSell(p)
         end
 
         r._ignBtn._label:SetText(isIgn and "+" or "×")
-        r._ignBtn:SetScript("OnClick", function()
-            AM.Core.ToggleIgnoreSell(item.id)
-        end)
-        r._listBtn:SetScript("OnClick", function()
-            if not ev.listPrice then
-                AM.Scanner.ScanSingle(item.id)
-                return
-            end
-            local ok, msg = AM.Core.PostBagItem(item, ev.listPrice, dur)
-            print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
-        end)
+        r._ignBtn._item = item
+        r._listBtn._item = item
+        r._listBtn._ev = ev
+        r._listBtn._dur = dur
         r:Show()
     end
     p._content:SetHeight(math.max(1, #evalRows * 37))
@@ -588,7 +623,7 @@ local function refreshOrders(p)
             r._status = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r._status:SetPoint("RIGHT", -84, 0)
             r._status:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
-            r._cancel = makeButton(r, "Cancel", 64, 20, nil)
+            r._cancel = makeButton(r, "Cancel", 64, 20, onOrderCancelClick)
             r._cancel:SetPoint("RIGHT", -6, 0)
             p._rows[i] = r
         end
@@ -613,10 +648,8 @@ local function refreshOrders(p)
         end
 
         local canCancel = ahOpen and (o.char == curChar) and o.auctionID
+        r._cancel._auctionID = o.auctionID
         r._cancel:SetShown(canCancel and true or false)
-        r._cancel:SetScript("OnClick", function()
-            AM.Ledger.CancelOrder(o.auctionID)
-        end)
         r:Show()
     end
     p._content:SetHeight(math.max(1, #orders * 32))
@@ -642,7 +675,7 @@ local function refreshAnalytics(p)
     for i, cname in ipairs(chipNames) do
         local b = p._subBtns[i]
         if not b then
-            b = makeButton(p._subBar, cname, 70, 20, nil)
+            b = makeButton(p._subBar, cname, 70, 20, onAnalyticsSubClick)
             p._subBtns[i] = b
         end
         local short = (#cname > 14) and (cname:sub(1, 13) .. ".") or cname
@@ -653,10 +686,7 @@ local function refreshAnalytics(p)
         b:ClearAllPoints()
         b:SetPoint("LEFT", p._subBar, "LEFT", xOff, 0)
         b:SetActive(analyticsSub == cname)
-        b:SetScript("OnClick", function()
-            analyticsSub = cname
-            UI.Refresh()
-        end)
+        b._subName = cname
         b:Show()
         xOff = xOff + bw + 4
     end
@@ -723,8 +753,11 @@ local function refreshAnalytics(p)
             r._cap:SetPoint("RIGHT", r, "RIGHT", -84, 0)
             r._cap:SetFont(STANDARD_TEXT_FONT, 10, "")
             r._cap:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
-            r._track = makeButton(r, "+ Track", 64, 20, nil)
+            r._track = makeButton(r, "+ Track", 64, 20, onAnalyticsTrackClick)
             r._track:SetPoint("RIGHT", -6, 0)
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", UI.ShowItemTooltip)
+            r:SetScript("OnLeave", UI.HideTooltip)
             p._rows[i] = r
         end
 
@@ -734,17 +767,7 @@ local function refreshAnalytics(p)
         r:ClearAllPoints()
         r:SetPoint("TOPLEFT", 0, -(i - 1) * 32)
         r._rank:SetText("#" .. i)
-        r:EnableMouse(true)
-        r:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            if GameTooltip.SetItemByID then
-                GameTooltip:SetItemByID(item.id)
-            else
-                GameTooltip:SetHyperlink("item:" .. tostring(item.id))
-            end
-            GameTooltip:Show()
-        end)
-        r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        r._tooltipItemID = item.id
         r._ico:SetTexture(item.icon)
         r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
         r._name:SetText(item.name)
@@ -761,16 +784,7 @@ local function refreshAnalytics(p)
         r._cap:SetText("Cap " .. AM.Core.FormatGold(item.cap, true))
         r._track._label:SetText(tracked and "Tracked" or "+ Track")
         r._track:SetActive(tracked)
-        r._track:SetScript("OnClick", function()
-            if AM.region.watchlist[item.id] then
-                state.selectedKey = item.id
-                state.activeTab = "MARKET"
-                UI.Refresh()
-            else
-                AM.Core.AddWatchItem(item.id)
-                UI.Refresh()
-            end
-        end)
+        r._track._itemID = item.id
         r:Show()
     end
     p._content:SetHeight(math.max(1, #data.items * 32))
@@ -813,8 +827,11 @@ local function refreshKeepers(p)
             r._name:SetPoint("RIGHT", r, "RIGHT", -64, 0)
             r._name:SetJustifyH("LEFT")
             r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
-            r._btn = makeButton(r, "Unlock", 54, 18, nil)
+            r._btn = makeButton(r, "Unlock", 54, 18, onKeeperToggleClick)
             r._btn:SetPoint("RIGHT", -5, 0)
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", UI.ShowItemTooltip)
+            r:SetScript("OnLeave", UI.HideTooltip)
             p._lRows[i] = r
         end
         r:SetWidth(lw)
@@ -825,14 +842,8 @@ local function refreshKeepers(p)
         local qc = QUAL_COLORS[it.quality] or COLORS.text
         r._name:SetTextColor(qc[1], qc[2], qc[3], 1)
         r._name:SetText(it.name)
-        r:EnableMouse(true)
-        r:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            if GameTooltip.SetItemByID then GameTooltip:SetItemByID(it.id) else GameTooltip:SetHyperlink("item:" .. tostring(it.id)) end
-            GameTooltip:Show()
-        end)
-        r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        r._btn:SetScript("OnClick", function() AM.Core.ToggleIgnoreSell(it.id) end)
+        r._tooltipItemID = it.id
+        r._btn._itemID = it.id
         r:Show()
     end
     p._lContent:SetHeight(math.max(1, #lockedList * 30))
@@ -897,8 +908,11 @@ local function refreshKeepers(p)
             r._name:SetPoint("RIGHT", r, "RIGHT", -60, 0)
             r._name:SetJustifyH("LEFT")
             r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
-            r._btn = makeButton(r, "+ Lock", 50, 18, nil)
+            r._btn = makeButton(r, "+ Lock", 50, 18, onKeeperToggleClick)
             r._btn:SetPoint("RIGHT", -5, 0)
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", UI.ShowItemTooltip)
+            r:SetScript("OnLeave", UI.HideTooltip)
             p._rRows[i] = r
         end
         r:SetWidth(rw)
@@ -909,14 +923,8 @@ local function refreshKeepers(p)
         local qc = QUAL_COLORS[it.quality] or COLORS.text
         r._name:SetTextColor(qc[1], qc[2], qc[3], 1)
         r._name:SetText(it.name .. " |cff64748b(" .. it.where .. ")|r")
-        r:EnableMouse(true)
-        r:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            if GameTooltip.SetItemByID then GameTooltip:SetItemByID(it.id) else GameTooltip:SetHyperlink("item:" .. tostring(it.id)) end
-            GameTooltip:Show()
-        end)
-        r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        r._btn:SetScript("OnClick", function() AM.Core.ToggleIgnoreSell(it.id) end)
+        r._tooltipItemID = it.id
+        r._btn._itemID = it.id
         r:Show()
     end
     p._rContent:SetHeight(math.max(1, shown * 30))

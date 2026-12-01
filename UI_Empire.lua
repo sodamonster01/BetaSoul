@@ -11,6 +11,7 @@ local ledgerCharFilter = "ALL"
 local ledgerView = "AUCTIONS"   -- AUCTIONS | TRADES | MOBS | FARM
 local ledgerMobMinKills = 1     -- 1 or 10
 local ledgerTradeSort = "PROFIT" -- PROFIT | SPREAD | VOL
+local assetsHorizon = 30        -- 7=7D, 30=30D, 0=ALL
 
 local function buildLedgerTab(parent)
     local p = CreateFrame("Frame", nil, parent, "BackdropTemplate")
@@ -203,6 +204,19 @@ local function buildAssetsTab(parent)
     end)
     snapBtn:SetPoint("RIGHT", -6, 0)
 
+    p._hBtns = {}
+    local ahs = { { "ALL", 0 }, { "30D", 30 }, { "7D", 7 } }
+    local prevH = snapBtn
+    for _, h in ipairs(ahs) do
+        local hb = makeButton(bar, h[1], 36, 22, function()
+            assetsHorizon = h[2]
+            UI.Refresh()
+        end)
+        hb:SetPoint("RIGHT", prevH, "LEFT", -4, 0)
+        p._hBtns[h[2]] = hb
+        prevH = hb
+    end
+
     -- 5 Net-Worth & DE Snipe Profit KPI cards
     local kpiStrip = CreateFrame("Frame", nil, p)
     kpiStrip:SetHeight(50)
@@ -265,6 +279,73 @@ local function buildAssetsTab(parent)
     return p
 end
 
+
+local function onTradeRowEnter(self)
+    local it = self._tradeData
+    if not it then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if it.itemID and GameTooltip.SetItemByID then
+        GameTooltip:SetItemByID(it.itemID)
+    else
+        GameTooltip:AddLine(it.name or "Item", 0.22, 0.74, 0.97)
+        if it.avgBuy then
+            GameTooltip:AddDoubleLine("Your Avg Buy:", AM.Core.FormatGold(it.avgBuy) .. " (x" .. it.buyQty .. ")", 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
+        end
+        if it.avgSellNet then
+            GameTooltip:AddDoubleLine("Your Avg Sell (net):", AM.Core.FormatGold(it.avgSellNet) .. " (x" .. it.sellQty .. ")", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+        end
+    end
+    GameTooltip:Show()
+end
+
+local function onTradeRowClick(self)
+    local it = self._tradeData
+    if it and it.itemID then
+        state.selectedKey = it.itemID
+        state.activeTab = "MARKET"
+        UI.Refresh()
+    end
+end
+
+local function onDECardEnter(self)
+    local deSum = self._deSum
+    if not deSum then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine("DE Sniping Profit & Loss", 0.85, 0.27, 0.94)
+    if deSum.snipeCount > 0 then
+        GameTooltip:AddDoubleLine("Bought Gear Sniped:", tostring(deSum.snipeCount) .. " items", 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+        GameTooltip:AddDoubleLine("Total Spent on Gear:", AM.Core.FormatGold(deSum.snipeSpent), 0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
+        GameTooltip:AddDoubleLine("Net Mats Recovered (after 5%):", AM.Core.FormatGold(deSum.snipeRecovered), 0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
+        local pos = deSum.snipeProfit >= 0
+        GameTooltip:AddDoubleLine("Net DE Snipe Profit:",
+            string.format("%s%s (%+.0f%% ROI)", pos and "+" or "", AM.Core.FormatGold(deSum.snipeProfit), deSum.snipeRoiPct or 0),
+            0.85, 0.90, 0.95, pos and 0.20 or 0.96, pos and 0.83 or 0.36, pos and 0.60 or 0.36)
+    else
+        GameTooltip:AddLine("No AH-bought DE snipes logged yet.", 0.65, 0.72, 0.80)
+        GameTooltip:AddLine("Buy gear from MARKET -> DE SNIPE, loot mail, then Disenchant!", 0.55, 0.64, 0.74, true)
+    end
+    if deSum.dropCount > 0 then
+        local dPos = deSum.dropBonus >= 0
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddDoubleLine(string.format("Dropped BoEs Shattered (%d):", deSum.dropCount),
+            string.format("%s%s vs NPC", dPos and "+" or "", AM.Core.FormatGold(deSum.dropBonus, true)),
+            0.75, 0.82, 0.90, dPos and 0.20 or 0.96, dPos and 0.83 or 0.36, dPos and 0.60 or 0.36)
+    end
+    if deSum.recent and #deSum.recent > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Recent Disenchants:", 0.58, 0.64, 0.72)
+        for idx = 1, math.min(6, #deSum.recent) do
+            local re = deSum.recent[idx]
+            local rPos = (re.profit or 0) >= 0
+            local tag = (re.kind == "SNIPE") and "[SNIPE]" or "[DROP]"
+            GameTooltip:AddDoubleLine(
+                string.format("  %s %s", tag, tostring(re.name or "?")),
+                string.format("%s%s", rPos and "+" or "", AM.Core.FormatGold(re.profit or 0, true)),
+                0.85, 0.90, 0.95, rPos and 0.20 or 0.96, rPos and 0.83 or 0.36, rPos and 0.60 or 0.36)
+        end
+    end
+    GameTooltip:Show()
+end
 
 local function refreshLedger(p)
     local isTrd  = (ledgerView == "TRADES")
@@ -368,8 +449,13 @@ local function refreshLedger(p)
                 r._net = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
                 r._net:SetPoint("RIGHT", -8, 0)
                 r._net:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r:EnableMouse(true)
+                r:SetScript("OnEnter", onTradeRowEnter)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                r:SetScript("OnClick", onTradeRowClick)
                 p._tradeRows[i] = r
             end
+            r._tradeData = it
 
             r:SetSize(rowW, 30)
             local borderCol = it.isTwoWay and ((it.unitSpread or 0) >= 0 and COLORS.emerald or COLORS.crimson) or COLORS.border
@@ -427,30 +513,6 @@ local function refreshLedger(p)
                 r._net:SetText("-" .. AM.Core.FormatGold(it.buyTotal, true))
             end
 
-            r:EnableMouse(true)
-            r:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                if it.itemID and GameTooltip.SetItemByID then
-                    GameTooltip:SetItemByID(it.itemID)
-                else
-                    GameTooltip:AddLine(it.name or "Item", 0.22, 0.74, 0.97)
-                    if it.avgBuy then
-                        GameTooltip:AddDoubleLine("Your Avg Buy:", AM.Core.FormatGold(it.avgBuy) .. " (x" .. it.buyQty .. ")", 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
-                    end
-                    if it.avgSellNet then
-                        GameTooltip:AddDoubleLine("Your Avg Sell (net):", AM.Core.FormatGold(it.avgSellNet) .. " (x" .. it.sellQty .. ")", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
-                    end
-                end
-                GameTooltip:Show()
-            end)
-            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-            r:SetScript("OnClick", function()
-                if it.itemID then
-                    state.selectedKey = it.itemID
-                    state.activeTab = "MARKET"
-                    UI.Refresh()
-                end
-            end)
             r:Show()
         end
         p._content:SetHeight(math.max(1, shown * 32))
@@ -743,48 +805,34 @@ local function refreshAssets(p)
                 k5._val:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
                 k5._val:SetText("--")
             end
-            k5:EnableMouse(true)
-            k5:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-                GameTooltip:AddLine("DE Sniping Profit & Loss", 0.85, 0.27, 0.94)
-                if deSum.snipeCount > 0 then
-                    GameTooltip:AddDoubleLine("Bought Gear Sniped:", tostring(deSum.snipeCount) .. " items", 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
-                    GameTooltip:AddDoubleLine("Total Spent on Gear:", AM.Core.FormatGold(deSum.snipeSpent), 0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
-                    GameTooltip:AddDoubleLine("Net Mats Recovered (after 5%):", AM.Core.FormatGold(deSum.snipeRecovered), 0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
-                    local pos = deSum.snipeProfit >= 0
-                    GameTooltip:AddDoubleLine("Net DE Snipe Profit:",
-                        string.format("%s%s (%+.0f%% ROI)", pos and "+" or "", AM.Core.FormatGold(deSum.snipeProfit), deSum.snipeRoiPct or 0),
-                        0.85, 0.90, 0.95, pos and 0.20 or 0.96, pos and 0.83 or 0.36, pos and 0.60 or 0.36)
-                else
-                    GameTooltip:AddLine("No AH-bought DE snipes logged yet.", 0.65, 0.72, 0.80)
-                    GameTooltip:AddLine("Buy gear from MARKET -> DE SNIPE, loot mail, then Disenchant!", 0.55, 0.64, 0.74, true)
-                end
-                if deSum.dropCount > 0 then
-                    local dPos = deSum.dropBonus >= 0
-                    GameTooltip:AddLine(" ")
-                    GameTooltip:AddDoubleLine(string.format("Dropped BoEs Shattered (%d):", deSum.dropCount),
-                        string.format("%s%s vs NPC", dPos and "+" or "", AM.Core.FormatGold(deSum.dropBonus, true)),
-                        0.75, 0.82, 0.90, dPos and 0.20 or 0.96, dPos and 0.83 or 0.36, dPos and 0.60 or 0.36)
-                end
-                if deSum.recent and #deSum.recent > 0 then
-                    GameTooltip:AddLine(" ")
-                    GameTooltip:AddLine("Recent Disenchants:", 0.58, 0.64, 0.72)
-                    for idx = 1, math.min(6, #deSum.recent) do
-                        local re = deSum.recent[idx]
-                        local rPos = (re.profit or 0) >= 0
-                        local tag = (re.kind == "SNIPE") and "[SNIPE]" or "[DROP]"
-                        GameTooltip:AddDoubleLine(
-                            string.format("  %s %s", tag, tostring(re.name or "?")),
-                            string.format("%s%s", rPos and "+" or "", AM.Core.FormatGold(re.profit or 0, true)),
-                            0.85, 0.90, 0.95, rPos and 0.20 or 0.96, rPos and 0.83 or 0.36, rPos and 0.60 or 0.36)
-                    end
-                end
-                GameTooltip:Show()
-            end)
-            k5:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            k5._deSum = deSum
+            if not k5._deHoverBound then
+                k5._deHoverBound = true
+                k5:EnableMouse(true)
+                k5:SetScript("OnEnter", onDECardEnter)
+                k5:SetScript("OnLeave", UI.HideTooltip)
+            end
         end
     end
-    if p._chart then p._chart:SetNetWorth(nw.history) end
+    if p._hBtns then
+        for d, b in pairs(p._hBtns) do b:SetActive(d == assetsHorizon) end
+    end
+    if p._chart then
+        local hist = nw.history or {}
+        local filtered = hist
+        if assetsHorizon and assetsHorizon > 0 and #hist > 0 then
+            local cutoff = (math.floor(time() / 86400) - (assetsHorizon - 1)) * 86400
+            filtered = {}
+            for _, pt in ipairs(hist) do
+                if pt and (pt.t or 0) >= cutoff then
+                    table.insert(filtered, pt)
+                end
+            end
+            if #filtered == 0 then filtered = { hist[#hist] } end
+        end
+        local hLbl = (assetsHorizon == 7 and "7D") or (assetsHorizon == 30 and "30D") or "ALL"
+        p._chart:SetNetWorth(filtered, hLbl)
+    end
 
     local rowW = math.max(660, (p._scroll and p._scroll:GetWidth() or 780) - 6)
     p._content:SetWidth(rowW)

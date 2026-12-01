@@ -204,6 +204,51 @@ local function buildGearTab(parent)
 end
 
 
+local function onSlotRowEnter(self)
+    local s = self._slot
+    if not s then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(s.label .. ": " .. s.name, 0.22, 0.74, 0.97)
+    if s.isEmpty then
+        GameTooltip:AddLine("No item equipped in this slot.", 0.96, 0.36, 0.36)
+    else
+        GameTooltip:AddLine(string.format("Equipped iLvl %d (Req %d)", s.ilvl, s.reqLevel), 0.85, 0.90, 0.95)
+        if s.lag > 0 then
+            GameTooltip:AddLine(string.format("%d levels behind your current level (%d).", s.lag, self._playerLevel or 1), 0.96, 0.62, 0.04)
+        else
+            GameTooltip:AddLine("Up to date for your level.", 0.20, 0.83, 0.60)
+        end
+    end
+    GameTooltip:Show()
+end
+
+local function onSlotRowClick(self)
+    if self._slot then
+        gearSlotKey = self._slot.key
+        UI.Refresh()
+    end
+end
+
+local function onGearAlertClick(self)
+    local id = self._itemID
+    if not id then return end
+    if not (AM.region and AM.region.watchlist and AM.region.watchlist[id]) then
+        AM.Core.AddWatchItem(id)
+    end
+    state.marketSideMode = "WATCHLIST"
+    state.marketLens = "BUY"
+    state.selectedKey = id
+    state.openAlertPopupOnRefresh = true
+    state.activeTab = "MARKET"
+    UI.Refresh()
+end
+
+local function onGearFindClick(self)
+    if not self._itemName then return end
+    local ok, msg = AM.Core.SearchAHItem(self._itemName)
+    if not ok then print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg)) end
+end
+
 local function refreshGear(p)
     if not AM.Gear then return end
     local audit = AM.Gear.GetEquippedAudit(gearTargetChar)
@@ -271,8 +316,13 @@ local function refreshGear(p)
             r._lag = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r._lag:SetPoint("RIGHT", -6, 0)
             r._lag:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+            r:SetScript("OnEnter", onSlotRowEnter)
+            r:SetScript("OnLeave", UI.HideTooltip)
+            r:SetScript("OnClick", onSlotRowClick)
             p._slotRows[i] = r
         end
+        r._slot = s
+        r._playerLevel = audit.playerLevel
         r:SetSize(lRowW, 28)
         local isSel = (selectedSlot and s.key == selectedSlot.key)
         styleBox(r, isSel and COLORS.panelHi or COLORS.panel, isSel and COLORS.cyan or COLORS.border)
@@ -294,26 +344,6 @@ local function refreshGear(p)
             r._lag:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
             r._lag:SetText("OK")
         end
-        r:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:AddLine(s.label .. ": " .. s.name, 0.22, 0.74, 0.97)
-            if s.isEmpty then
-                GameTooltip:AddLine("No item equipped in this slot.", 0.96, 0.36, 0.36)
-            else
-                GameTooltip:AddLine(string.format("Equipped iLvl %d (Req %d)", s.ilvl, s.reqLevel), 0.85, 0.90, 0.95)
-                if s.lag > 0 then
-                    GameTooltip:AddLine(string.format("%d levels behind your current level (%d).", s.lag, audit.playerLevel), 0.96, 0.62, 0.04)
-                else
-                    GameTooltip:AddLine("Up to date for your level.", 0.20, 0.83, 0.60)
-                end
-            end
-            GameTooltip:Show()
-        end)
-        r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        r:SetScript("OnClick", function()
-            gearSlotKey = s.key
-            UI.Refresh()
-        end)
         r:Show()
     end
     p._slotContent:SetHeight(math.max(1, #audit.slots * 30))
@@ -404,13 +434,15 @@ local function refreshGear(p)
             r._price:SetPoint("RIGHT", r, "RIGHT", -108, 0)
             r._price:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
             r._price:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
-            r._alert = makeButton(r, "+Alert", 46, 22, nil)
+            r._alert = makeButton(r, "+Alert", 46, 22, onGearAlertClick)
             r._alert:SetPoint("RIGHT", -56, 0)
-            r._find = makeButton(r, "Find", 46, 22, nil)
+            r._find = makeButton(r, "Find", 46, 22, onGearFindClick)
             r._find:SetPoint("RIGHT", -6, 0)
             r._divLbl = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
             r._divLbl:SetPoint("LEFT", 8, 0)
             r._divLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+            r:SetScript("OnEnter", UI.ShowItemTooltip)
+            r:SetScript("OnLeave", UI.HideTooltip)
             p._rows[i] = r
         end
         r:ClearAllPoints()
@@ -422,23 +454,13 @@ local function refreshGear(p)
             r._divLbl:SetTextColor(it.color[1], it.color[2], it.color[3], 1)
             r._divLbl:SetText(it.title)
             r._divLbl:Show()
+            r._tooltipItemID = nil
             r:EnableMouse(false)
-            r:SetScript("OnEnter", nil)
-            r:SetScript("OnLeave", nil)
             yCursor = yCursor + 25
         else
             r:SetSize(rowW, 38)
+            r._tooltipItemID = it.id
             r:EnableMouse(true)
-            r:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                if GameTooltip.SetItemByID then
-                    GameTooltip:SetItemByID(it.id)
-                else
-                    GameTooltip:SetHyperlink("item:" .. tostring(it.id))
-                end
-                GameTooltip:Show()
-            end)
-            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
             styleBox(r, COLORS.bg, (it.statMatch == 2) and COLORS.emerald or (it.wearableNow and COLORS.border or COLORS.amber))
             r._divLbl:Hide()
             r._ico:Show(); r._name:Show(); r._stats:Show(); r._ilvl:Show(); r._price:Show(); r._alert:Show(); r._find:Show()
@@ -475,22 +497,9 @@ local function refreshGear(p)
                 r._alert._label:SetText("+Alert")
                 r._alert:SetActive(false)
             end
-            r._alert:SetScript("OnClick", function()
-                if not (AM.region and AM.region.watchlist and AM.region.watchlist[it.id]) then
-                    AM.Core.AddWatchItem(it.id)
-                end
-                state.marketSideMode = "WATCHLIST"
-                state.marketLens = "BUY"
-                state.selectedKey = it.id
-                state.openAlertPopupOnRefresh = true
-                state.activeTab = "MARKET"
-                UI.Refresh()
-            end)
+            r._alert._itemID = it.id
             r._find:SetActive(ahOpen)
-            r._find:SetScript("OnClick", function()
-                local ok, msg = AM.Core.SearchAHItem(it.name)
-                if not ok then print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg)) end
-            end)
+            r._find._itemName = it.name
             yCursor = yCursor + 40
         end
         r:Show()

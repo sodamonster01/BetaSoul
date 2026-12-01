@@ -55,18 +55,47 @@ UI.QUAL_COLORS = {
     [5] = { 1.00, 0.50, 0.00 },
 }
 
+local BACKDROP_SOLID = {
+    bgFile = "Interface\\Buttons\\WHITE8x8",
+    edgeFile = "Interface\\Buttons\\WHITE8x8",
+    edgeSize = 1,
+}
+
 local function styleBox(frame, bg, border)
-    frame:SetBackdrop({
-        bgFile = "Interface\\Buttons\\WHITE8x8",
-        edgeFile = "Interface\\Buttons\\WHITE8x8",
-        edgeSize = 1,
-    })
+    if not frame._amBackdropSet then
+        frame:SetBackdrop(BACKDROP_SOLID)
+        frame._amBackdropSet = true
+    end
     bg = bg or COLORS.panel
     border = border or COLORS.border
-    frame:SetBackdropColor(bg[1], bg[2], bg[3], bg[4])
-    frame:SetBackdropBorderColor(border[1], border[2], border[3], border[4])
+    local bgR, bgG, bgB, bgA = bg[1], bg[2], bg[3], bg[4] or 1
+    if frame._amBgR ~= bgR or frame._amBgG ~= bgG or frame._amBgB ~= bgB or frame._amBgA ~= bgA then
+        frame:SetBackdropColor(bgR, bgG, bgB, bgA)
+        frame._amBgR, frame._amBgG, frame._amBgB, frame._amBgA = bgR, bgG, bgB, bgA
+    end
+    local bR, bG, bB, bA = border[1], border[2], border[3], border[4] or 1
+    if frame._amBdR ~= bR or frame._amBdG ~= bG or frame._amBdB ~= bB or frame._amBdA ~= bA then
+        frame:SetBackdropBorderColor(bR, bG, bB, bA)
+        frame._amBdR, frame._amBdG, frame._amBdB, frame._amBdA = bR, bG, bB, bA
+    end
 end
 UI.StyleBox = styleBox
+
+function UI.ShowItemTooltip(self)
+    local id = self and self._tooltipItemID
+    if not id then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if GameTooltip.SetItemByID then
+        GameTooltip:SetItemByID(id)
+    else
+        GameTooltip:SetHyperlink("item:" .. tostring(id))
+    end
+    GameTooltip:Show()
+end
+
+function UI.HideTooltip()
+    GameTooltip:Hide()
+end
 
 local function makeButton(parent, label, w, h, onClick)
     local b = CreateFrame("Button", nil, parent, "BackdropTemplate")

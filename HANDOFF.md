@@ -1,4 +1,4 @@
-# Azeroth Meteorology — HANDOFF (v2.1.0)
+# Azeroth Meteorology — HANDOFF (v2.2.0)
 
 **Target Client:** World of Warcraft: Forever (`1.60.1`, `## Interface: 16001`)  
 **Live Workspace Path:** `World of Warcraft/_forever_/Interface/AddOns/AzerothMeteorology/`  
@@ -115,6 +115,12 @@
   - `Ledger.lua`: Added compact `AM.region.saleStats` running accumulator (~80B per unique sold item, auto-backfilled retroactively from `AM.region.ledger.txs` on `DB_READY` using deposit-excluded net sale proceeds) + `Ledger.GetSaleStats` + `Ledger.GetAllPersonalTrades(horizonDays, charFilter, sortBy)`.
   - `Tooltips.lua`: Upgraded `You Paid:` into **`Your Buy Avg: <avg> (xN · hold M @ openAvg)`** vs live AH floor, and added **`Your Sell Avg: <avgNet> (xN net)`** with live per-unit flip spread (`+/-XXc/ea (+/-YY%)`) when an item has both buy and sell history.
   - `UI_Empire.lua`: Added **`MY TRADES`** sub-view inside `LEDGER` (`AUCTIONS | MY TRADES | MOB EV | FARM & NODES`) with `PROFIT | SPREAD | VOL` sorting, `24H | 7D | 30D | ALL` & `ALL CHARS` filters, 4 Flip War Machine KPIs (`ITEMS TRADED`, `TWO-WAY FLIP NET`, `AVG FLIP MARGIN`, `TOP FLIP ITEM`), full-width Buy Avg vs. Sell Avg vs. Spread rows, hover tooltips, and click-to-jump to `MARKET`.
+- **v2.2.0 (Real Lua 5.1 Bytecode Linter, Zero-Closure UI Refresh, Lot-Accurate Flip Tooltips & Ledger Compaction):**
+  - `tools/lint.py`: Added real Lua 5.1 compiler + bytecode `GETGLOBAL`/`SETGLOBAL` static analyzer (via `lupa`) catching leaked global writes, misspelled/unbound locals, and non-WoW libraries (`os`/`io`/`require`) across both `AzerothMeteorology` and `Vigilance`.
+  - `Ledger.lua` + `Tooltips.lua`: Upgraded `AM.region.saleStats` to track realized moving-average lot P&L (`flipQty`, `flipCost`, `flipProfit`), so item tooltips now display **honest lot-matched `Flip +XXc/ea (+YY% · xN)`** (never inflated by farmed units) and clearly label unmatched averages as `~avg` proxies.
+  - `Ledger.lua`: Replaced `MY TRADES` linear `itemCache` scan with an $O(1)$ lazily-cached `nameMetaCache` (invalidated on `DB_READY`/`ITEM_CACHE_UPDATED`/`WATCHLIST_CHANGED`/`FULL_SCAN_COMPLETE`), and added automatic **`Ledger.CompactOldTransactions(90)`** on login (rolls transactions >90d into lossless daily per-item summaries & prunes >45d mail dedupe keys so SavedVariables stay lean forever).
+  - `UI.lua` + `UI_Market.lua` + `UI_Trade.lua` + `UI_Empire.lua` + `UI_Gear.lua`: Eliminated **all 44 per-refresh closure allocations** across every UI tab (all row `OnEnter`/`OnLeave`/`OnClick` handlers bound once at frame creation) and upgraded `UI.StyleBox` to apply a shared `BACKDROP_SOLID` once per frame with RGBA equality skipping (zero NineSlice rebuilds on unchanged rows).
+  - `Chart.lua` + `UI_Empire.lua`: Added **`7D | 30D | ALL`** timeframe buttons to the `ASSETS` Net Worth curve, plotted the amber **`Bag & Bank Assets`** trend line alongside **Total Net Worth** and **Wallet Gold**, and added live period gain (`+Xg (+Y%)`) to the chart legend.
 
 ---
 

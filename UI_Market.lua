@@ -784,6 +784,136 @@ local function buildMarketTab(parent)
 end
 
 
+local function onMarketFindClick(self)
+    local nm = self._itemName
+    if nm and nm ~= "" and AM.Core and AM.Core.SearchAHItem then
+        local ok, msg = AM.Core.SearchAHItem(nm)
+        if not ok and msg then
+            print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+        end
+    end
+end
+
+local function onMarketInspectClick(self)
+    local p = self._panel
+    if p and p._alertPop then p._alertPop:Hide() end
+    local id = self._itemID
+    if not id then return end
+    if self._seedFromRealm and AM.Core and AM.Core.SeedHistoryFromRealmStats then
+        AM.Core.SeedHistoryFromRealmStats(id)
+    end
+    state.selectedKey = id
+    if self._forceBuyLens then
+        state.marketLens = "BUY"
+    end
+    UI.Refresh()
+end
+
+local function onMarketWatchDelClick(self)
+    if self._itemID then
+        AM.Core.RemoveWatchItem(self._itemID)
+    end
+end
+
+local function onDeRowEnter(self)
+    local d = self._deData
+    if not d then return end
+    local isVend = (d.mode == "VENDOR")
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    local tr, tg, tb = isVend and 0.20 or 0.85, isVend and 0.83 or 0.27, isVend and 0.60 or 0.94
+    GameTooltip:AddLine(d.name .. (isVend and "  (Below Vendor Floor!)" or "  (DE Snipe)"), tr, tg, tb)
+    GameTooltip:AddDoubleLine("Cheapest AH Buyout:", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+    if d.de and d.de.vendor and d.de.vendor > 0 then
+        GameTooltip:AddDoubleLine("Vendor Sell Price:", AM.Core.FormatGold(d.de.vendor), 0.85, 0.90, 0.95, 0.75, 0.82, 0.90)
+    end
+    if d.de and d.de.netEV then
+        local cal = d.de.calibrated and string.format(" (cal n=%d)", d.de.empCasts or 0) or " (Classic table)"
+        GameTooltip:AddDoubleLine("Expected DE (after 5%):", AM.Core.FormatGold(d.de.netEV) .. cal, 0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
+    end
+    GameTooltip:AddDoubleLine("Est. Net Profit:", "+" .. AM.Core.FormatGold(d.profit) .. string.format(" (+%.0f%% ROI)", d.roiPct or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+    if d.de and d.de.drops and #d.de.drops > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(string.format("Expected Yields (ilvl %d %s · bracket %s):", d.ilvl or 0, d.kind or "Gear", d.bracket or "?"), 0.58, 0.64, 0.72)
+        for _, dr in ipairs(d.de.drops) do
+            local odds = dr.prob and string.format("%.0f%% x%.1f", dr.prob * 100, dr.avgQty or 1)
+                or string.format("avg %.2f/DE", dr.avgQty or 0)
+            GameTooltip:AddDoubleLine("  " .. tostring(dr.name), odds .. " @ " .. AM.Core.FormatGold(dr.price or 0, true),
+                0.85, 0.90, 0.95, 0.68, 0.76, 0.86)
+        end
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Click row for price history · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
+    GameTooltip:Show()
+end
+
+local function onFlipRowEnter(self)
+    local d = self._flipData
+    if not d then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(d.name .. "  (Flip Candidate)", 0.20, 0.83, 0.60)
+    GameTooltip:AddDoubleLine("Buy Now (Cheapest AH):", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+    GameTooltip:AddDoubleLine("Typical Rebound Price:", AM.Core.FormatGold(d.median) .. string.format(" (%.0f%% discount)", d.deltaPct), 0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
+    GameTooltip:AddDoubleLine("Est. Net Profit (after 5%):", "+" .. AM.Core.FormatGold(d.netGain) .. string.format("/ea (+%.0f%% ROI)", d.netRoiPct), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddDoubleLine("Market Depth:", string.format("%s listed across %d sellers", AM.Core.FormatQty(d.qty), d.listings), 0.75, 0.82, 0.90, 0.89, 0.91, 0.94)
+    if d.velTier then
+        local vr, vg, vb = (d.velTier == "FAST") and 0.20 or ((d.velTier == "MED") and 0.22 or 0.96),
+            (d.velTier == "FAST") and 0.83 or ((d.velTier == "MED") and 0.74 or 0.62),
+            (d.velTier == "FAST") and 0.60 or ((d.velTier == "MED") and 0.97 or 0.04)
+        GameTooltip:AddDoubleLine("Supply Burn (Velocity):",
+            string.format("%s (%.0f%%/scan · ~%su/scan)", d.velTier, d.burnPct or 0, AM.Core.FormatQty(math.floor((d.avgDropUnits or 0) + 0.5))),
+            0.75, 0.82, 0.90, vr, vg, vb)
+    end
+    if d.supplyMult then
+        GameTooltip:AddDoubleLine("Supply vs Typical:", string.format("%.2fx normal (overflooded)", d.supplyMult), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+    end
+    GameTooltip:AddDoubleLine("Proven Rebounds:", string.format("%d of %d dips bounced (%d scans · %s)", d.rebounds, d.dips, d.samples, d.confidence), 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Click row to inspect price chart · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
+    GameTooltip:Show()
+end
+
+local function onEssBuyClick(self)
+    if self._essMode == "CLOSED" then
+        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House to quote or open Essentials.")
+        return
+    end
+    local item = self._essItem
+    if not item then return end
+    if self._essMode == "OPEN" then
+        if AM.Scanner and AM.Scanner.OpenEssentialInAH then
+            AM.Scanner.OpenEssentialInAH(item.name)
+        end
+    elseif self._essMode == "QUOTE" then
+        if AM.Scanner and AM.Scanner.StartEssentialQuote then
+            AM.Scanner.StartEssentialQuote(item.id, item.stack, item.name)
+        end
+    end
+end
+
+local function onEssRowEnter(self)
+    local item = self._essItem
+    if not item then return end
+    local pb = self._essPB
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(item.name .. " (x" .. item.stack .. " stack)", 0.22, 0.74, 0.97)
+    GameTooltip:AddDoubleLine("In Your Bags:", tostring(item.inBags or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+    if pb and pb.status == "QUOTED" and pb.totalPrice then
+        GameTooltip:AddDoubleLine("Live AH Stack:", AM.Core.FormatGold(pb.totalPrice) .. " (" .. AM.Core.FormatQty(pb.avail or 0) .. " listed)", 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+    elseif item.stackPrice then
+        GameTooltip:AddDoubleLine("Est. AH Stack:", AM.Core.FormatGold(item.stackPrice), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+    end
+    if item.vendorStack then
+        local vc = item.vendorTrap and { 0.96, 0.62, 0.04 } or { 0.20, 0.83, 0.60 }
+        GameTooltip:AddDoubleLine("Innkeeper Stack:", AM.Core.FormatGold(item.vendorStack), 0.85, 0.90, 0.95, vc[1], vc[2], vc[3])
+        if item.vendorTrap and item.stackPrice then
+            GameTooltip:AddLine(string.format("Warning: AH is +%s pricier than an Innkeeper!", AM.Core.FormatGold(item.stackPrice - item.vendorStack, true)), 0.96, 0.62, 0.04, true)
+        end
+    end
+    GameTooltip:AddLine("Click row for chart · Quote xN for live total, then click AH to open in WoW's Auction House.", 0.55, 0.65, 0.75, true)
+    GameTooltip:Show()
+end
+
 local function refreshMarket(p)
     local horizon = AM.settings.horizonDays or 14
     local minSamples = AM.settings.minSamples or 5
@@ -918,9 +1048,15 @@ local function refreshMarket(p)
                 r._meta:SetWordWrap(false)
                 r._meta:SetHeight(12)
                 r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
-                r._find = makeButton(r, "Find", 38, 16, nil)
+                r._find = makeButton(r, "Find", 38, 16, onMarketFindClick)
                 r._find:SetPoint("BOTTOMRIGHT", -5, 4)
                 r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                r._panel = p
+                r._seedFromRealm = true
+                r._forceBuyLens = true
+                r:SetScript("OnEnter", onDeRowEnter)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                r:SetScript("OnClick", onMarketInspectClick)
                 p._deRows[i] = r
             end
 
@@ -953,53 +1089,10 @@ local function refreshMarket(p)
             r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
             r._meta:SetText(string.format("%s %s %s i%d · %dL", modeTag, qTag, kTag, d.ilvl or 0, d.listings or 1))
 
+            r._deData = d
+            r._itemID = d.id
+            r._find._itemName = d.name
             r._find:SetActive(ahOpen)
-            r._find:SetScript("OnClick", function()
-                if d.name and AM.Core and AM.Core.SearchAHItem then
-                    local ok, msg = AM.Core.SearchAHItem(d.name)
-                    if not ok and msg then
-                        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
-                    end
-                end
-            end)
-
-            r:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                local tr, tg, tb = isVend and 0.20 or 0.85, isVend and 0.83 or 0.27, isVend and 0.60 or 0.94
-                GameTooltip:AddLine(d.name .. (isVend and "  (Below Vendor Floor!)" or "  (DE Snipe)"), tr, tg, tb)
-                GameTooltip:AddDoubleLine("Cheapest AH Buyout:", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
-                if d.de and d.de.vendor and d.de.vendor > 0 then
-                    GameTooltip:AddDoubleLine("Vendor Sell Price:", AM.Core.FormatGold(d.de.vendor), 0.85, 0.90, 0.95, 0.75, 0.82, 0.90)
-                end
-                if d.de and d.de.netEV then
-                    local cal = d.de.calibrated and string.format(" (cal n=%d)", d.de.empCasts or 0) or " (Classic table)"
-                    GameTooltip:AddDoubleLine("Expected DE (after 5%):", AM.Core.FormatGold(d.de.netEV) .. cal, 0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
-                end
-                GameTooltip:AddDoubleLine("Est. Net Profit:", "+" .. AM.Core.FormatGold(d.profit) .. string.format(" (+%.0f%% ROI)", d.roiPct or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
-                if d.de and d.de.drops and #d.de.drops > 0 then
-                    GameTooltip:AddLine(" ")
-                    GameTooltip:AddLine(string.format("Expected Yields (ilvl %d %s · bracket %s):", d.ilvl or 0, d.kind or "Gear", d.bracket or "?"), 0.58, 0.64, 0.72)
-                    for _, dr in ipairs(d.de.drops) do
-                        local odds = dr.prob and string.format("%.0f%% x%.1f", dr.prob * 100, dr.avgQty or 1)
-                            or string.format("avg %.2f/DE", dr.avgQty or 0)
-                        GameTooltip:AddDoubleLine("  " .. tostring(dr.name), odds .. " @ " .. AM.Core.FormatGold(dr.price or 0, true),
-                            0.85, 0.90, 0.95, 0.68, 0.76, 0.86)
-                    end
-                end
-                GameTooltip:AddLine(" ")
-                GameTooltip:AddLine("Click row for price history · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
-                GameTooltip:Show()
-            end)
-            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-            r:SetScript("OnClick", function()
-                if p._alertPop then p._alertPop:Hide() end
-                if AM.Core and AM.Core.SeedHistoryFromRealmStats then
-                    AM.Core.SeedHistoryFromRealmStats(d.id)
-                end
-                state.selectedKey = d.id
-                state.marketLens = "BUY"
-                UI.Refresh()
-            end)
             r:Show()
         end
         p._wlContent:SetHeight(math.max(1, #snipes * (rowH + 4)))
@@ -1058,9 +1151,15 @@ local function refreshMarket(p)
                 r._meta:SetWordWrap(false)
                 r._meta:SetHeight(12)
                 r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
-                r._find = makeButton(r, "Find", 38, 16, nil)
+                r._find = makeButton(r, "Find", 38, 16, onMarketFindClick)
                 r._find:SetPoint("BOTTOMRIGHT", -5, 4)
                 r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                r._panel = p
+                r._seedFromRealm = true
+                r._forceBuyLens = true
+                r:SetScript("OnEnter", onFlipRowEnter)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                r:SetScript("OnClick", onMarketInspectClick)
                 p._flipRows[i] = r
             end
 
@@ -1095,50 +1194,10 @@ local function refreshMarket(p)
             r._meta:SetTextColor(mc[1], mc[2], mc[3], 1)
             r._meta:SetText(string.format("%s%s · %d/%d bnc", velTag, supStr, d.rebounds, d.dips))
 
+            r._flipData = d
+            r._itemID = d.id
+            r._find._itemName = d.name
             r._find:SetActive(ahOpen)
-            r._find:SetScript("OnClick", function()
-                if d.name and AM.Core and AM.Core.SearchAHItem then
-                    local ok, msg = AM.Core.SearchAHItem(d.name)
-                    if not ok and msg then
-                        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
-                    end
-                end
-            end)
-
-            r:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:AddLine(d.name .. "  (Flip Candidate)", 0.20, 0.83, 0.60)
-                GameTooltip:AddDoubleLine("Buy Now (Cheapest AH):", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
-                GameTooltip:AddDoubleLine("Typical Rebound Price:", AM.Core.FormatGold(d.median) .. string.format(" (%.0f%% discount)", d.deltaPct), 0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
-                GameTooltip:AddDoubleLine("Est. Net Profit (after 5%):", "+" .. AM.Core.FormatGold(d.netGain) .. string.format("/ea (+%.0f%% ROI)", d.netRoiPct), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
-                GameTooltip:AddLine(" ")
-                GameTooltip:AddDoubleLine("Market Depth:", string.format("%s listed across %d sellers", AM.Core.FormatQty(d.qty), d.listings), 0.75, 0.82, 0.90, 0.89, 0.91, 0.94)
-                if d.velTier then
-                    local vr, vg, vb = (d.velTier == "FAST") and 0.20 or ((d.velTier == "MED") and 0.22 or 0.96),
-                        (d.velTier == "FAST") and 0.83 or ((d.velTier == "MED") and 0.74 or 0.62),
-                        (d.velTier == "FAST") and 0.60 or ((d.velTier == "MED") and 0.97 or 0.04)
-                    GameTooltip:AddDoubleLine("Supply Burn (Velocity):",
-                        string.format("%s (%.0f%%/scan · ~%su/scan)", d.velTier, d.burnPct or 0, AM.Core.FormatQty(math.floor((d.avgDropUnits or 0) + 0.5))),
-                        0.75, 0.82, 0.90, vr, vg, vb)
-                end
-                if d.supplyMult then
-                    GameTooltip:AddDoubleLine("Supply vs Typical:", string.format("%.2fx normal (overflooded)", d.supplyMult), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
-                end
-                GameTooltip:AddDoubleLine("Proven Rebounds:", string.format("%d of %d dips bounced (%d scans · %s)", d.rebounds, d.dips, d.samples, d.confidence), 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
-                GameTooltip:AddLine(" ")
-                GameTooltip:AddLine("Click row to inspect price chart · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
-                GameTooltip:Show()
-            end)
-            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-            r:SetScript("OnClick", function()
-                if p._alertPop then p._alertPop:Hide() end
-                if AM.Core and AM.Core.SeedHistoryFromRealmStats then
-                    AM.Core.SeedHistoryFromRealmStats(d.id)
-                end
-                state.selectedKey = d.id
-                state.marketLens = "BUY"
-                UI.Refresh()
-            end)
             r:Show()
         end
         p._wlContent:SetHeight(math.max(1, #deals * (rowH + 4)))
@@ -1196,13 +1255,19 @@ local function refreshMarket(p)
                 r._note:SetWordWrap(false)
                 r._note:SetHeight(12)
                 r._note:SetFont(STANDARD_TEXT_FONT, 9, "")
-                r._buy = makeButton(r, "Quote", 72, 20, nil)
+                r._buy = makeButton(r, "Quote", 72, 20, onEssBuyClick)
                 r._buy:SetPoint("BOTTOMRIGHT", -6, 5)
                 r._cancel = makeButton(r, "×", 18, 20, function()
                     if AM.Scanner and AM.Scanner.CancelPendingBuy then AM.Scanner.CancelPendingBuy() end
                 end)
                 r._cancel:SetPoint("RIGHT", r._buy, "LEFT", -3, 0)
                 r._cancel:Hide()
+                r._panel = p
+                r._seedFromRealm = true
+                r._forceBuyLens = true
+                r:SetScript("OnEnter", onEssRowEnter)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                r:SetScript("OnClick", onMarketInspectClick)
                 p._essRows[i] = r
             end
 
@@ -1246,16 +1311,14 @@ local function refreshMarket(p)
                 r._buy._label:SetText("AH Closed")
                 r._buy:SetActive(false)
                 r._buy._label:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-                r._buy:SetScript("OnClick", function()
-                    print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House to quote or open Essentials.")
-                end)
+                r._buy._essMode = "CLOSED"
             elseif isThisPB and pb.status == "SEARCHING" then
                 r._buy:SetWidth(72)
                 r._buy._label:SetText("Quoting...")
                 r._buy:SetActive(true)
                 r._buy:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
                 r._buy._label:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
-                r._buy:SetScript("OnClick", nil)
+                r._buy._essMode = nil
             elseif isThisPB and pb.status == "QUOTED" then
                 r._buy:SetWidth(76)
                 r._buy._label:SetText("AH: " .. AM.Core.FormatGold(pb.totalPrice, true))
@@ -1264,51 +1327,18 @@ local function refreshMarket(p)
                 r._buy:SetBackdropBorderColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
                 r._buy._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
                 r._cancel:Show()
-                r._buy:SetScript("OnClick", function()
-                    if AM.Scanner and AM.Scanner.OpenEssentialInAH then
-                        AM.Scanner.OpenEssentialInAH(item.name)
-                    end
-                end)
+                r._buy._essMode = "OPEN"
             else
                 r._buy:SetWidth(72)
                 r._buy._label:SetText("Quote x" .. item.stack)
                 r._buy:SetActive(false)
-                r._buy:SetScript("OnClick", function()
-                    if AM.Scanner and AM.Scanner.StartEssentialQuote then
-                        AM.Scanner.StartEssentialQuote(item.id, item.stack, item.name)
-                    end
-                end)
+                r._buy._essMode = "QUOTE"
             end
 
-            r:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:AddLine(item.name .. " (x" .. item.stack .. " stack)", 0.22, 0.74, 0.97)
-                GameTooltip:AddDoubleLine("In Your Bags:", tostring(item.inBags or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
-                if isThisPB and pb.status == "QUOTED" and pb.totalPrice then
-                    GameTooltip:AddDoubleLine("Live AH Stack:", AM.Core.FormatGold(pb.totalPrice) .. " (" .. AM.Core.FormatQty(pb.avail or 0) .. " listed)", 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
-                elseif item.stackPrice then
-                    GameTooltip:AddDoubleLine("Est. AH Stack:", AM.Core.FormatGold(item.stackPrice), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
-                end
-                if item.vendorStack then
-                    local vc = item.vendorTrap and { 0.96, 0.62, 0.04 } or { 0.20, 0.83, 0.60 }
-                    GameTooltip:AddDoubleLine("Innkeeper Stack:", AM.Core.FormatGold(item.vendorStack), 0.85, 0.90, 0.95, vc[1], vc[2], vc[3])
-                    if item.vendorTrap and item.stackPrice then
-                        GameTooltip:AddLine(string.format("Warning: AH is +%s pricier than an Innkeeper!", AM.Core.FormatGold(item.stackPrice - item.vendorStack, true)), 0.96, 0.62, 0.04, true)
-                    end
-                end
-                GameTooltip:AddLine("Click row for chart · Quote xN for live total, then click AH to open in WoW's Auction House.", 0.55, 0.65, 0.75, true)
-                GameTooltip:Show()
-            end)
-            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-            r:SetScript("OnClick", function()
-                if p._alertPop then p._alertPop:Hide() end
-                if AM.Core and AM.Core.SeedHistoryFromRealmStats then
-                    AM.Core.SeedHistoryFromRealmStats(item.id)
-                end
-                state.selectedKey = item.id
-                state.marketLens = "BUY"
-                UI.Refresh()
-            end)
+            r._itemID = item.id
+            r._essItem = item
+            r._essPB = isThisPB and pb or nil
+            r._buy._essItem = item
             r:Show()
         end
         p._wlContent:SetHeight(math.max(1, #essList * (rowH + 4)))
@@ -1342,9 +1372,12 @@ local function refreshMarket(p)
                 dt:SetPoint("CENTER")
                 dt:SetTextColor(0.6, 0.35, 0.35, 0.9)
                 dt:SetText("×")
-                r._find = makeButton(r, "Find", 38, 15, nil)
+                r._find = makeButton(r, "Find", 38, 15, onMarketFindClick)
                 r._find:SetPoint("BOTTOMRIGHT", -4, 3)
                 r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                r._panel = p
+                r:SetScript("OnClick", onMarketInspectClick)
+                r._del:SetScript("OnClick", onMarketWatchDelClick)
                 p._wlRows[i] = r
             end
 
@@ -1368,22 +1401,10 @@ local function refreshMarket(p)
             local bTxt = hitTarget and "DEAL!" or (isBuyLens and (an.buyCode or an.verdictCode) or (an.isBait and "BAIT" or an.verdictCode))
             r._badge:SetTextColor(bc[1], bc[2], bc[3], 1)
             r._badge:SetText(bTxt)
-            r:SetScript("OnClick", function()
-                if p._alertPop then p._alertPop:Hide() end
-                state.selectedKey = entry.id
-                UI.Refresh()
-            end)
-            r._del:SetScript("OnClick", function() AM.Core.RemoveWatchItem(entry.id) end)
+            r._itemID = entry.id
+            r._del._itemID = entry.id
+            r._find._itemName = entry.name
             r._find:SetActive(ahOpenNow)
-            r._find:SetScript("OnClick", function()
-                local nm = entry.name
-                if nm and nm ~= "" and AM.Core and AM.Core.SearchAHItem then
-                    local ok, msg = AM.Core.SearchAHItem(nm)
-                    if not ok and msg then
-                        print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
-                    end
-                end
-            end)
             r:Show()
         end
         p._wlContent:SetHeight(math.max(1, #wl * 41))
