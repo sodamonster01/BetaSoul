@@ -1121,6 +1121,96 @@ function Stats.GetFlipperOpportunities(opts)
 end
 
 -- =========================================================================
+-- COMMODITY ORDER-BOOK AIR-GAP SCANNER (Ignores Historical Median Completely)
+-- Surfaces Trade Goods (herbs, ore, leather, cloth, enchanting, etc.) where a
+-- cheap undercut pocket sits >= 10% below the next listing wall & bulk supply.
+-- =========================================================================
+local TG_SUBCLASS_LABELS = {
+    [1]  = "Parts",
+    [4]  = "Gem",
+    [5]  = "Cloth",
+    [6]  = "Leather",
+    [7]  = "Ore/Metal",
+    [8]  = "Cooking",
+    [9]  = "Herb",
+    [10] = "Elemental",
+    [12] = "Enchant",
+}
+
+function Stats.GetCommodityAirGaps(opts)
+    local out = {}
+    if not AM.region or type(AM.region.realmLatest) ~= "table" then
+        return out
+    end
+    opts = opts or {}
+    local minWallProfit = opts.minWallProfit or 100
+    local rl = AM.region.realmLatest
+    local now = time()
+
+    for itemID, rec in pairs(rl) do
+        local gap = (type(itemID) == "number" and type(rec) == "table") and rec.gap or nil
+        if type(gap) == "table" and (gap.sq or 0) > 0 and (gap.sc or 0) > 0 and (gap.wp or 0) >= minWallProfit then
+            local classID, subClassID = nil, nil
+            if C_Item and C_Item.GetItemInfoInstant then
+                _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
+            elseif GetItemInfoInstant then
+                _, _, _, _, _, classID, subClassID = GetItemInfoInstant(itemID)
+            end
+            if classID == 7 then
+                local name, _, quality, _, _, _, _, maxStack, _, ic = AM.Core.GetItemInfo(itemID)
+                if (not maxStack) or maxStack > 1 then
+                    local wallRoiPct = (gap.wp / gap.sc) * 100
+                    local bulkProfit = gap.bp2 or gap.wp
+                    local bulkRoiPct = (bulkProfit / gap.sc) * 100
+                    local totalQty = math.max(gap.sq, rec.qty or gap.sq)
+                    local pocketPct = (gap.sq / totalQty) * 100
+                    local vel = Stats.GetSupplyVelocity(itemID)
+                    table.insert(out, {
+                        isAirGap = true,
+                        id = itemID,
+                        name = name or rec.name or ("Item #" .. itemID),
+                        quality = quality or 1,
+                        icon = ic or AM.Core.GetItemIcon(itemID),
+                        category = TG_SUBCLASS_LABELS[subClassID] or "Trade",
+                        scoopQty = gap.sq,
+                        scoopCost = gap.sc,
+                        avgBuy = gap.ab or rec.min or 0,
+                        min = rec.min or gap.ab or 0,
+                        nextWall = gap.nw or 0,
+                        bulkPrice = gap.bp or gap.nw or 0,
+                        wallProfit = gap.wp,
+                        wallRoiPct = wallRoiPct,
+                        bulkProfit = bulkProfit,
+                        bulkRoiPct = bulkRoiPct,
+                        gapPct = gap.gp or 0,
+                        qty = totalQty,
+                        listings = rec.listings or 1,
+                        pocketPct = pocketPct,
+                        scanAge = math.max(0, now - (gap.t or rec.t or now)),
+                        velTier = vel and vel.tier or nil,
+                        burnPct = vel and vel.burnPct or nil,
+                        avgDropUnits = vel and vel.avgDropUnits or nil,
+                    })
+                end
+            end
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.wallProfit ~= b.wallProfit then return a.wallProfit > b.wallProfit end
+        if a.wallRoiPct ~= b.wallRoiPct then return a.wallRoiPct > b.wallRoiPct end
+        return a.gapPct > b.gapPct
+    end)
+
+    if #out > 50 then
+        local trimmed = {}
+        for i = 1, 50 do trimmed[i] = out[i] end
+        return trimmed
+    end
+    return out
+end
+
+-- =========================================================================
 -- DISENCHANT VALUATION & SNIPE SCANNER (Classic 1.12 Prior + Forever Auto-Cal)
 -- =========================================================================
 local DE_MAT_NAMES = {

@@ -668,9 +668,9 @@ AM.Subscribe(function(event)
             UI.RequestRefresh()
         end
     elseif event == "WATCHLIST_CHANGED" or event == "HISTORY_UPDATED" or event == "FULL_SCAN_COMPLETE" or event == "ESSENTIALS_BUY_UPDATED" then
-        if event == "FULL_SCAN_COMPLETE" then
+        if event == "FULL_SCAN_COMPLETE" or event == "HISTORY_UPDATED" then
             state.flipperCache = nil
-            state.deSnipeCache = nil
+            if event == "FULL_SCAN_COMPLETE" then state.deSnipeCache = nil end
         end
         UI.RequestRefresh()
     end

@@ -75,6 +75,103 @@ local function advanceQueue()
     end)
 end
 
+-- Trade Goods commodity check (Herbs, Ore/Bars/Stone, Leather, Cloth, Enchanting, Elemental, Cooking mats)
+local function isTradeGoodCommodity(itemID)
+    if not itemID then return false end
+    local classID = nil
+    if C_Item and C_Item.GetItemInfoInstant then
+        _, _, _, _, _, classID = C_Item.GetItemInfoInstant(itemID)
+    elseif GetItemInfoInstant then
+        _, _, _, _, _, classID = GetItemInfoInstant(itemID)
+    end
+    return classID == 7
+end
+
+-- Live order-book Air-Gap / Wall-Reset detector for commodities (ignores historical median completely).
+-- Finds a cheap undercut pocket (<= 35% of live supply) with a >= 10% price gap to the next wall
+-- where bulk supply (50% book median) sits at/above that wall and scooping + relisting 1c under the wall
+-- clears >= 1s net profit and >= 6% ROI after the 5% AH cut.
+function Scanner.ComputeCommodityAirGap(rawBook, totalQty, listings, nowTs)
+    if type(rawBook) ~= "table" or #rawBook < 2 then return nil end
+    if (totalQty or 0) < 15 or (listings or 0) < 3 then return nil end
+
+    table.sort(rawBook, function(a, b) return a.p < b.p end)
+    local tiers = {}
+    local tCount = 0
+    for i = 1, #rawBook do
+        local row = rawBook[i]
+        local p, q = row.p, row.q
+        if p and p > 0 and q and q > 0 then
+            if tCount > 0 and tiers[tCount].p == p then
+                tiers[tCount].q = tiers[tCount].q + q
+            else
+                tCount = tCount + 1
+                tiers[tCount] = { p = p, q = q }
+            end
+        end
+    end
+    if tCount < 2 then return nil end
+
+    -- Volume-weighted 50% bulk supply price of TODAY's live order book
+    local halfTarget = totalQty * 0.50
+    local cum = 0
+    local bulkPrice = tiers[tCount].p
+    for i = 1, tCount do
+        cum = cum + tiers[i].q
+        if cum >= halfTarget then
+            bulkPrice = tiers[i].p
+            break
+        end
+    end
+    if not bulkPrice or bulkPrice <= 0 then return nil end
+
+    local maxScoopQty = math.floor(totalQty * 0.35)
+    if maxScoopQty < 1 then return nil end
+
+    local scoopQty = 0
+    local scoopCost = 0
+    local best = nil
+
+    for k = 1, tCount - 1 do
+        scoopQty = scoopQty + tiers[k].q
+        scoopCost = scoopCost + (tiers[k].p * tiers[k].q)
+        if scoopQty > maxScoopQty then break end
+
+        local topBuy = tiers[k].p
+        local nextWall = tiers[k + 1].p
+        local avgBuy = math.floor((scoopCost / scoopQty) + 0.5)
+        if avgBuy >= 10 and nextWall > topBuy then
+            local gapPct = ((nextWall - topBuy) / topBuy) * 100
+            if gapPct >= 10 and bulkPrice >= (nextWall * 0.98) then
+                local wallRelist = math.max(1, nextWall - 1)
+                local wallNetUnit = math.floor(wallRelist * 0.95)
+                local wallProfit = (wallNetUnit * scoopQty) - scoopCost
+                local wallRoiPct = (scoopCost > 0) and ((wallProfit / scoopCost) * 100) or 0
+                if wallProfit >= 100 and wallRoiPct >= 6 then
+                    local bulkRelist = math.max(wallRelist, bulkPrice - 1)
+                    local bulkNetUnit = math.floor(bulkRelist * 0.95)
+                    local bulkProfit = (bulkNetUnit * scoopQty) - scoopCost
+                    if (not best) or (wallProfit > best.wp) then
+                        best = {
+                            sq = scoopQty,
+                            sc = scoopCost,
+                            ab = avgBuy,
+                            nw = nextWall,
+                            bp = bulkPrice,
+                            wp = wallProfit,
+                            bp2 = bulkProfit,
+                            gp = math.floor(gapPct + 0.5),
+                            t = nowTs or time(),
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    return best
+end
+
 -- Extract clearing min, quantity-weighted quartiles, total supply, and +5% wall depth for COMMODITIES
 local function processCommodityResults(itemID)
     if not C_AuctionHouse then return false end
@@ -90,6 +187,8 @@ local function processCommodityResults(itemID)
     local p25, med, p75 = nil, nil, nil
     local top5Qty = 0
     local top5Cap = nil
+    local collectGap = isTradeGoodCommodity(itemID)
+    local book = collectGap and {} or nil
 
     for i = 1, numRows do
         local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
@@ -105,15 +204,28 @@ local function processCommodityResults(itemID)
             if not p25 and cumQty >= q25Target then p25 = info.unitPrice end
             if not med and cumQty >= q50Target then med = info.unitPrice end
             if not p75 and cumQty >= q75Target then p75 = info.unitPrice end
+            if book then
+                table.insert(book, { p = info.unitPrice, q = info.quantity })
+            end
         end
     end
 
     if not minPrice then return false end
+    local nowTs = time()
+    local gap = book and Scanner.ComputeCommodityAirGap(book, totalQty, numRows, nowTs) or nil
     if AM.region and AM.region.realmLatest then
-        AM.region.realmLatest[itemID] = { min = minPrice, qty = totalQty, listings = numRows, t = time() }
+        local prev = AM.region.realmLatest[itemID]
+        AM.region.realmLatest[itemID] = {
+            min = minPrice,
+            qty = totalQty,
+            listings = numRows,
+            t = nowTs,
+            name = prev and prev.name or nil,
+            gap = gap,
+        }
     end
     AM.Core.RecordSnapshot(itemID, {
-        t = time(),
+        t = nowTs,
         min = minPrice,
         p25 = p25 or minPrice,
         med = med or minPrice,
@@ -351,6 +463,7 @@ local function beginReplicateProcessing()
         idx = 0,
         total = total,
         byItem = {}, -- [itemID] = { min = copper, qty = n, listings = n }
+        isTG = {},   -- memoized classID == 7 Trade Goods commodity flag
         distinct = 0,
         startedAt = debugprofilestop(),
         lastUiTick = 0,
@@ -364,6 +477,7 @@ local function beginReplicateProcessing()
         local sliceStart = debugprofilestop()
         local ctx = fullCtx
         local byItem = ctx.byItem
+        local isTG = ctx.isTG
 
         -- Process in <= 8ms frame slices so FPS stays smooth
         local watchlist = AM.region and AM.region.watchlist
@@ -373,15 +487,24 @@ local function beginReplicateProcessing()
             ctx.idx = ctx.idx + 1
 
             if itemId and itemId > 0 then
-                local price = (buyoutPrice and buyoutPrice > 0) and buyoutPrice or minBid
+                local hasBuyout = (buyoutPrice and buyoutPrice > 0)
+                local price = hasBuyout and buyoutPrice or minBid
                 local qty = (count and count > 0) and count or 1
                 if price and price > 0 then
                     local unit = math.floor(price / qty + 0.5)
                     local rec = byItem[itemId]
                     if not rec then
-                        rec = { min = unit, secondMin = nil, qty = qty, listings = 1, name = (repName and repName ~= "") and repName or nil }
-                        if watchlist and watchlist[itemId] then
-                            rec.book = { { p = unit, q = qty } }
+                        local tg = isTG[itemId]
+                        if tg == nil then
+                            tg = isTradeGoodCommodity(itemId)
+                            isTG[itemId] = tg
+                        end
+                        rec = { min = unit, secondMin = nil, qty = qty, listings = 1, isTG = tg, name = (repName and repName ~= "") and repName or nil }
+                        if (watchlist and watchlist[itemId]) or tg then
+                            rec.book = {}
+                            if hasBuyout or (watchlist and watchlist[itemId]) then
+                                rec.book[1] = { p = unit, q = qty }
+                            end
                         end
                         byItem[itemId] = rec
                         ctx.distinct = ctx.distinct + 1
@@ -395,7 +518,7 @@ local function beginReplicateProcessing()
                         rec.qty = rec.qty + qty
                         rec.listings = rec.listings + 1
                         if (not rec.name) and repName and repName ~= "" then rec.name = repName end
-                        if rec.book then
+                        if rec.book and (hasBuyout or (watchlist and watchlist[itemId])) then
                             table.insert(rec.book, { p = unit, q = qty })
                         end
                     end
@@ -477,6 +600,10 @@ local function beginReplicateProcessing()
                 st.ts[idx] = now
                 st.q[idx] = rec.qty or 1
             end
+            local gap = nil
+            if rec.isTG and rec.book then
+                gap = Scanner.ComputeCommodityAirGap(rec.book, rec.qty, rec.listings, now)
+            end
             latest[itemID] = {
                 min = rec.min,
                 secondMin = rec.secondMin,
@@ -484,6 +611,7 @@ local function beginReplicateProcessing()
                 listings = rec.listings,
                 t = now,
                 name = rec.name or (prev and prev.name) or nil,
+                gap = gap,
             }
         end
 

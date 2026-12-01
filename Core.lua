@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.3.0"
+AM.VERSION = "2.4.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -231,6 +231,7 @@ function Core.InitDB()
     if s.sellDuration == nil then s.sellDuration = 2 end -- 1=12h, 2=24h, 3=48h
     if s.skipBait == nil then s.skipBait = true end
     if s.showTooltips == nil then s.showTooltips = true end
+    if s.showBagValues == nil then s.showBagValues = true end
     if s.minFloorPct == nil then s.minFloorPct = 60 end
     if type(s.ignoredSell) ~= "table" then s.ignoredSell = {} end
     if type(s.bankAlt) ~= "string" then s.bankAlt = "" end
@@ -959,6 +960,16 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         AM.settings.showMinimap = not AM.settings.showMinimap
         print("|cff38bdf8[Azeroth Meteorology]|r Minimap button " .. (AM.settings.showMinimap and "SHOWN" or "HIDDEN"))
         AM.Notify("MINIMAP_TOGGLE")
+    elseif cmd == "bagvals" or cmd == "bagvalues" then
+        if rest and rest:lower() == "debug" then
+            if AM.Logistics and AM.Logistics.DebugBagValues then
+                AM.Logistics.DebugBagValues()
+            end
+        else
+            AM.settings.showBagValues = not AM.settings.showBagValues
+            print("|cff38bdf8[Azeroth Meteorology]|r Bag icon stack values " .. (AM.settings.showBagValues and "ON" or "OFF"))
+            AM.Notify("BAGVALS_TOGGLE")
+        end
     elseif cmd == "nodetest" or cmd == "nodes" then
         if AM.NodeMap and AM.NodeMap.TogglePreview then
             AM.NodeMap.TogglePreview()
@@ -972,6 +983,7 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         print("  /am nodetest — preview Mining/Herb pins on World Map (M)")
         print("  /am bankalt <Name> — set bank alt for Mail Dumper")
         print("  /am minimap — toggle minimap ring button")
+        print("  /am bagvals — toggle compact stack values on bag/bank icons")
         print("  /am tooltips — toggle hover market tooltips")
         print("  /am add <itemID or Shift-Click link> — track item")
         print("  /am target <link/ID> <price|clear> — set shopping deal alert (e.g. 1s 20c, 8g)")

@@ -958,32 +958,442 @@ local function ensureBankFloodBtn()
 end
 
 -- =========================================================================
+-- 5. COMPACT STACK-VALUE OVERLAYS ON BAG & BANK ICONS (Green=Sell, Orange=Flat, Red=Hold)
+-- =========================================================================
+local bagValPending = false
+local bagValGlobalsHooked = false
+local bagValAutoRuns = 0
+local bagValLastDrawn = 0
+local bagValLastReason = "none"
+
+local function formatBagValCompact(copper)
+    copper = math.floor((tonumber(copper) or 0) + 0.5)
+    if copper <= 0 then return nil end
+    if copper >= 100000 then -- >= 10g -> "12g", "125g"
+        return string.format("%dg", math.floor(copper / 10000 + 0.5))
+    elseif copper >= 10000 then -- 1g..9.99g -> "4.3g" (or "10g" if >= 9.95g)
+        local g10 = math.floor(copper / 1000 + 0.5)
+        if g10 >= 100 then
+            return string.format("%dg", math.floor(g10 / 10 + 0.5))
+        end
+        return string.format("%.1fg", g10 / 10)
+    elseif copper >= 100 then -- 1s..99s -> "85s" (or "1.0g" if >= 99.5s)
+        local s = math.floor(copper / 100 + 0.5)
+        if s >= 100 then return "1.0g" end
+        return string.format("%ds", s)
+    else
+        return string.format("%dc", copper)
+    end
+end
+
+local function hideSlotOverlay(btn)
+    if btn._amValFS then btn._amValFS:Hide() end
+end
+
+local function updateSlotButtonOverlay(btn, bag, slot)
+    if not btn then return end
+    local enabled = (not AM.settings) or (AM.settings.showBagValues ~= false)
+    if not enabled or not bag or not slot or not C_Container or not C_Container.GetContainerItemInfo then
+        hideSlotOverlay(btn)
+        return
+    end
+
+    local cinfo = C_Container.GetContainerItemInfo(bag, slot)
+    local itemID = cinfo and cinfo.itemID
+    if not itemID or cinfo.isBound then
+        hideSlotOverlay(btn)
+        return
+    end
+
+    -- Skip locked Keepers and protected utility items (Hearthstone, tools, food, quest items)
+    local ignored = AM.settings and AM.settings.ignoredSell
+    if (ignored and ignored[itemID]) or Logistics.IsProtectedUtilityItem(itemID) then
+        hideSlotOverlay(btn)
+        return
+    end
+
+    local qty = math.max(1, tonumber(cinfo.stackCount) or 1)
+    local quality, sellPrice = nil, 0
+    if AM.Core and AM.Core.GetCachedItemBasic then
+        local _, q, sp = AM.Core.GetCachedItemBasic(itemID)
+        quality = q
+        sellPrice = tonumber(sp) or 0
+    end
+    quality = quality or (cinfo.quality or 1)
+
+    local stackVal = 0
+    local r, g, b = 0.74, 0.79, 0.86 -- readable neutral gray (vendor/unscanned)
+
+    if quality == 0 then
+        stackVal = sellPrice * qty
+    else
+        local ahMin = AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(itemID) or nil
+        local ahNetUnit = (ahMin and ahMin > 0) and math.floor(ahMin * 0.95) or 0
+        if ahNetUnit > 0 and ahNetUnit >= sellPrice then
+            stackVal = ahNetUnit * qty
+            local med, nSamples = nil, 0
+            if AM.Stats and AM.Stats.GetRollingMedian then
+                med, nSamples = AM.Stats.GetRollingMedian(itemID)
+            end
+            if med and med > 0 and (nSamples or 0) >= 2 then
+                local deltaPct = ((ahMin - med) / med) * 100
+                if deltaPct >= 8 then
+                    r, g, b = 0.20, 0.96, 0.58 -- Green: SELL (above typical)
+                elseif deltaPct <= -8 then
+                    r, g, b = 1.00, 0.34, 0.34 -- Red: HOLD (below typical)
+                else
+                    r, g, b = 1.00, 0.68, 0.14 -- Orange: FLAT (normal range)
+                end
+            else
+                r, g, b = 0.72, 0.86, 1.00 -- Calibrating / single scan
+            end
+        elseif sellPrice > 0 then
+            stackVal = sellPrice * qty
+        end
+    end
+
+    local txt = formatBagValCompact(stackVal)
+    if not txt then
+        hideSlotOverlay(btn)
+        return
+    end
+
+    local fs = btn._amValFS
+    if not fs then
+        fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        pcall(fs.SetDrawLayer, fs, "OVERLAY", 7)
+        fs:SetShadowColor(0, 0, 0, 1)
+        fs:SetShadowOffset(1, -1)
+        fs:SetPoint("TOP", btn, "TOP", 0, -2)
+        fs:SetJustifyH("CENTER")
+        btn._amValFS = fs
+    end
+    local fontSize = (#txt >= 4) and 11 or 12
+    if btn._amValFontSize ~= fontSize then
+        fs:SetFont(STANDARD_TEXT_FONT, fontSize, "OUTLINE")
+        btn._amValFontSize = fontSize
+    end
+    fs:SetTextColor(r, g, b, 1)
+    fs:SetText(txt)
+    fs:Show()
+    return true
+end
+
+local function resolveButtonBagSlot(btn, fallbackBag)
+    if type(btn) ~= "table" then return nil, nil end
+    local bag = nil
+    if btn.GetBagID then
+        local ok, v = pcall(btn.GetBagID, btn)
+        if ok and type(v) == "number" then bag = v end
+    end
+    if bag == nil and btn.GetBankTabID then
+        local ok, v = pcall(btn.GetBankTabID, btn)
+        if ok and type(v) == "number" then bag = v end
+    end
+    if bag == nil and type(btn.bagID) == "number" then bag = btn.bagID end
+    if bag == nil then
+        local par = btn.GetParent and btn:GetParent()
+        if par and par.GetID then
+            local ok, v = pcall(par.GetID, par)
+            if ok and type(v) == "number" then bag = v end
+        end
+    end
+    if bag == nil then bag = fallbackBag end
+
+    local slot = nil
+    if btn.GetContainerSlotID then
+        local ok, v = pcall(btn.GetContainerSlotID, btn)
+        if ok and type(v) == "number" and v > 0 then slot = v end
+    end
+    if slot == nil and btn.GetSlotIndex then
+        local ok, v = pcall(btn.GetSlotIndex, btn)
+        if ok and type(v) == "number" and v > 0 then slot = v end
+    end
+    if slot == nil and btn.GetID then
+        local ok, v = pcall(btn.GetID, btn)
+        if ok and type(v) == "number" and v > 0 then slot = v end
+    end
+    if slot == nil and type(btn.slotID) == "number" and btn.slotID > 0 then slot = btn.slotID end
+    return bag, slot
+end
+
+local function updateSingleButton(btn, fallbackBag)
+    local bag, slot = resolveButtonBagSlot(btn, fallbackBag)
+    if bag ~= nil and slot ~= nil and slot > 0 then
+        return updateSlotButtonOverlay(btn, bag, slot) == true
+    end
+    return false
+end
+
+local function collectFrameItemButtons(frame)
+    local out = {}
+    local seen = {}
+    local function add(btn)
+        if type(btn) == "table" and not seen[btn] then
+            seen[btn] = true
+            table.insert(out, btn)
+        end
+    end
+
+    if type(frame.Items) == "table" and #frame.Items > 0 then
+        for _, btn in ipairs(frame.Items) do add(btn) end
+    end
+    if #out == 0 and frame.EnumerateValidItems then
+        pcall(function()
+            for a, b in frame:EnumerateValidItems() do
+                add((type(b) == "table") and b or ((type(a) == "table") and a or nil))
+            end
+        end)
+    end
+    if #out == 0 and frame.EnumerateItems then
+        pcall(function()
+            for a, b in frame:EnumerateItems() do
+                add((type(b) == "table") and b or ((type(a) == "table") and a or nil))
+            end
+        end)
+    end
+    if #out == 0 and frame.GetChildren then
+        local children = { frame:GetChildren() }
+        for _, ch in ipairs(children) do
+            if type(ch) == "table" and (ch.GetBagID or ch.GetContainerSlotID or ch.hasItem ~= nil or (ch.GetID and (ch:GetID() or 0) > 0 and ch.icon)) then
+                add(ch)
+            end
+        end
+    end
+    if #out == 0 and frame.GetName then
+        local fName = frame:GetName()
+        if fName then
+            for i = 1, 40 do
+                local btn = _G[fName .. "Item" .. i]
+                if btn then add(btn) else break end
+            end
+        end
+    end
+    return out
+end
+
+local function updateContainerFrameOverlays(frame)
+    if not frame or not frame:IsShown() then return 0 end
+    local fallbackBag = frame.GetID and frame:GetID() or nil
+    local btns = collectFrameItemButtons(frame)
+    local count = 0
+    for _, btn in ipairs(btns) do
+        if updateSingleButton(btn, fallbackBag) then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+local function updateAllBagValueOverlays(reason)
+    bagValPending = false
+    if not AM.region then return 0 end
+
+    local drawn = 0
+    if ContainerFrameCombinedBags and ContainerFrameCombinedBags:IsShown() then
+        drawn = drawn + updateContainerFrameOverlays(ContainerFrameCombinedBags)
+    end
+    local maxFrames = NUM_CONTAINER_FRAMES or 13
+    for i = 1, maxFrames do
+        local cf = _G["ContainerFrame" .. i]
+        if cf and cf:IsShown() then
+            drawn = drawn + updateContainerFrameOverlays(cf)
+        end
+    end
+    if BankFrame and BankFrame:IsShown() then
+        local bankBagID = (Enum and Enum.BagIndex and Enum.BagIndex.Bank) or -1
+        if BankSlotsFrame and BankSlotsFrame:IsShown() then
+            for s = 1, 28 do
+                local btn = BankSlotsFrame["Item" .. s] or _G["BankFrameItem" .. s]
+                if btn and updateSlotButtonOverlay(btn, bankBagID, btn:GetID() or s) then
+                    drawn = drawn + 1
+                end
+            end
+        end
+        if BankFrame.BankPanel and BankFrame.BankPanel:IsShown() then
+            if type(BankFrame.BankPanel.itemButtonPool) == "table" and BankFrame.BankPanel.itemButtonPool.EnumerateActive then
+                for btn in BankFrame.BankPanel.itemButtonPool:EnumerateActive() do
+                    if updateSingleButton(btn, bankBagID) then drawn = drawn + 1 end
+                end
+            elseif BankFrame.BankPanel.EnumerateValidItems then
+                pcall(function()
+                    for a, b in BankFrame.BankPanel:EnumerateValidItems() do
+                        local btn = (type(b) == "table") and b or ((type(a) == "table") and a or nil)
+                        if btn and updateSingleButton(btn, bankBagID) then drawn = drawn + 1 end
+                    end
+                end)
+            end
+        end
+    end
+    if reason ~= "debug" then
+        bagValAutoRuns = bagValAutoRuns + 1
+        bagValLastReason = tostring(reason or "auto")
+    end
+    bagValLastDrawn = drawn
+    return drawn
+end
+
+local pendingBagValReason = "auto"
+local function requestBagValueUpdate(reason)
+    if type(reason) == "string" then
+        pendingBagValReason = reason
+    end
+    if bagValPending then return end
+    bagValPending = true
+    C_Timer.After(0.06, function()
+        updateAllBagValueOverlays(pendingBagValReason)
+    end)
+end
+
+local function safeHookMethod(obj, method, fn)
+    if obj and type(obj[method]) == "function" then
+        pcall(hooksecurefunc, obj, method, fn)
+    end
+end
+
+local function safeHookGlobal(name, fn)
+    if type(_G[name]) == "function" then
+        pcall(hooksecurefunc, name, fn)
+    end
+end
+
+local function attachShowWatcher(frame, tag)
+    if not frame or frame._amValWatcher then return end
+    local w = CreateFrame("Frame", nil, frame)
+    w:SetSize(1, 1)
+    w:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+    w:Show()
+    w:SetScript("OnShow", function()
+        requestBagValueUpdate(tag or "OnShow")
+    end)
+    frame._amValWatcher = w
+end
+
+local function hookContainerFrame(frame, tag)
+    if not frame then return end
+    attachShowWatcher(frame, tag)
+    if not frame._amValMethodHooked then
+        frame._amValMethodHooked = true
+        safeHookMethod(frame, "UpdateItems", function() requestBagValueUpdate(tag .. ":UpdateItems") end)
+        safeHookMethod(frame, "Update", function() requestBagValueUpdate(tag .. ":Update") end)
+    end
+end
+
+local function ensureBagValueHooks()
+    if ContainerFrameCombinedBags then
+        hookContainerFrame(ContainerFrameCombinedBags, "CombinedBags")
+    end
+    local maxFrames = NUM_CONTAINER_FRAMES or 13
+    for i = 1, maxFrames do
+        local cf = _G["ContainerFrame" .. i]
+        if cf then
+            hookContainerFrame(cf, "CF" .. i)
+        end
+    end
+    if BankFrame then
+        attachShowWatcher(BankFrame, "BankFrame")
+    end
+    if not bagValGlobalsHooked then
+        bagValGlobalsHooked = true
+        local cfm = _G.ContainerFrameMixin
+        if type(cfm) == "table" then
+            safeHookMethod(cfm, "UpdateItems", function() requestBagValueUpdate("CFMixin:UpdateItems") end)
+        end
+        safeHookGlobal("ContainerFrame_Update", function() requestBagValueUpdate("ContainerFrame_Update") end)
+        safeHookGlobal("ToggleAllBags", function() requestBagValueUpdate("ToggleAllBags") end)
+        safeHookGlobal("OpenAllBags", function() requestBagValueUpdate("OpenAllBags") end)
+        safeHookGlobal("ToggleBag", function() requestBagValueUpdate("ToggleBag") end)
+        safeHookGlobal("ToggleBackpack", function() requestBagValueUpdate("ToggleBackpack") end)
+        safeHookGlobal("BankFrame_UpdateItems", function() requestBagValueUpdate("BankFrame_UpdateItems") end)
+    end
+    requestBagValueUpdate("init")
+end
+
+function Logistics.DebugBagValues()
+    ensureBagValueHooks()
+    local enabled = (not AM.settings) or (AM.settings.showBagValues ~= false)
+    local preAutoRuns, preReason, preDrawn = bagValAutoRuns, bagValLastReason, bagValLastDrawn
+    local nowDrawn = updateAllBagValueOverlays("debug")
+    print(string.format("|cff38bdf8[AM BagVals Debug]|r enabled=%s region=%s autoRuns=%d lastReason=%s preDrawn=%d nowDrawn=%d",
+        tostring(enabled), tostring(AM.region ~= nil), preAutoRuns, tostring(preReason), preDrawn, nowDrawn))
+    local frames = {}
+    if ContainerFrameCombinedBags then table.insert(frames, { "CombinedBags", ContainerFrameCombinedBags }) end
+    for i = 1, (NUM_CONTAINER_FRAMES or 13) do
+        local cf = _G["ContainerFrame" .. i]
+        if cf then table.insert(frames, { "ContainerFrame" .. i, cf }) end
+    end
+    for _, pair in ipairs(frames) do
+        local name, fr = pair[1], pair[2]
+        if fr:IsShown() then
+            local btns = collectFrameItemButtons(fr)
+            local valued, shownSamples = 0, 0
+            local sampleLines = {}
+            for _, btn in ipairs(btns) do
+                local fs = btn._amValFS
+                if fs and fs:IsShown() and fs:GetText() then
+                    valued = valued + 1
+                    if shownSamples < 4 then
+                        shownSamples = shownSamples + 1
+                        local b, s = resolveButtonBagSlot(btn, fr.GetID and fr:GetID() or nil)
+                        local ci = (b ~= nil and s ~= nil and C_Container) and C_Container.GetContainerItemInfo(b, s) or nil
+                        table.insert(sampleLines, string.format("    slot(%s,%s) id=%s x%s -> %s",
+                            tostring(b), tostring(s), tostring(ci and ci.itemID), tostring(ci and ci.stackCount or 1), tostring(fs:GetText())))
+                    end
+                end
+            end
+            print(string.format("  %s: SHOWN · %d buttons · %d valued (watcher=%s)",
+                name, #btns, valued, tostring(fr._amValWatcher ~= nil)))
+            for _, line in ipairs(sampleLines) do print(line) end
+        end
+    end
+end
+
+-- =========================================================================
 -- EVENT WATCHER
 -- =========================================================================
 local logFrame = CreateFrame("Frame")
-logFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-logFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-logFrame:RegisterEvent("BAG_UPDATE_DELAYED")
-logFrame:RegisterEvent("MERCHANT_SHOW")
-logFrame:RegisterEvent("BANKFRAME_OPENED")
-logFrame:RegisterEvent("MAIL_SHOW")
-logFrame:RegisterEvent("MAIL_SEND_INFO_UPDATE")
-logFrame:RegisterEvent("MAIL_SEND_SUCCESS")
+local function safeRegEvent(ev)
+    pcall(logFrame.RegisterEvent, logFrame, ev)
+end
+safeRegEvent("PLAYER_ENTERING_WORLD")
+safeRegEvent("PLAYER_REGEN_ENABLED")
+safeRegEvent("BAG_UPDATE_DELAYED")
+safeRegEvent("MERCHANT_SHOW")
+safeRegEvent("BANKFRAME_OPENED")
+safeRegEvent("PLAYER_BANKSLOTS_CHANGED")
+safeRegEvent("BANK_TABS_CHANGED")
+safeRegEvent("MAIL_SHOW")
+safeRegEvent("MAIL_SEND_INFO_UPDATE")
+safeRegEvent("MAIL_SEND_SUCCESS")
 
 logFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_ENTERING_WORLD" then
-        C_Timer.After(1.0, ensureBagPills)
+        C_Timer.After(1.0, function()
+            ensureBagPills()
+            ensureBagValueHooks()
+        end)
     elseif event == "PLAYER_REGEN_ENABLED" then
-        if pendingBagUpdate then updateBagPills() end
+        if pendingBagUpdate then
+            updateBagPills()
+            requestBagValueUpdate("REGEN_ENABLED")
+        end
     elseif event == "BAG_UPDATE_DELAYED" then
+        ensureBagValueHooks()
         updateBagPills()
+        requestBagValueUpdate("BAG_UPDATE_DELAYED")
         if MerchantFrame and MerchantFrame:IsShown() then updateMerchantButton() end
         if BankFrame and BankFrame:IsShown() then updateBankFloodBtn(); updateBankWorthBtn() end
         if SendMailFrame and SendMailFrame:IsShown() then updateMailBar() end
+    elseif event == "PLAYER_BANKSLOTS_CHANGED" or event == "BANK_TABS_CHANGED" then
+        requestBagValueUpdate(event)
     elseif event == "MERCHANT_SHOW" then
         ensureMerchantButton()
     elseif event == "BANKFRAME_OPENED" then
-        C_Timer.After(0.15, ensureBankFloodBtn)
+        C_Timer.After(0.15, function()
+            ensureBankFloodBtn()
+            ensureBagValueHooks()
+            requestBagValueUpdate("BANKFRAME_OPENED")
+        end)
     elseif event == "MAIL_SHOW" then
         C_Timer.After(0.15, ensureMailBar)
     elseif event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_SEND_SUCCESS" then
@@ -993,9 +1403,15 @@ end)
 
 AM.Subscribe(function(event)
     if event == "DB_READY" then
-        C_Timer.After(0.5, ensureBagPills)
+        C_Timer.After(0.5, function()
+            ensureBagPills()
+            ensureBagValueHooks()
+        end)
+    elseif event == "BAGVALS_TOGGLE" then
+        requestBagValueUpdate("TOGGLE")
     elseif event == "FULL_SCAN_COMPLETE" or event == "HISTORY_UPDATED" or event == "SELL_REFRESH" then
         updateBagPills()
+        requestBagValueUpdate(event)
         if MerchantFrame and MerchantFrame:IsShown() then updateMerchantButton() end
         if SendMailFrame and SendMailFrame:IsShown() then updateMailBar() end
     end

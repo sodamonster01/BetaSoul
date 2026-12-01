@@ -8,6 +8,7 @@ local state = UI.State
 
 local bagPicker = nil
 local essentialsTargetChar = nil   -- nil = current player, or snapshotted alt name
+local flipperAirGap = false
 local flipperMatsOnly = true
 local flipperFloodOnly = true
 local flipperCacheKey = nil
@@ -372,25 +373,36 @@ local function buildMarketTab(parent)
     flipRow:SetPoint("TOPLEFT", modeRow, "BOTTOMLEFT", 0, -4)
     flipRow:SetPoint("TOPRIGHT", modeRow, "BOTTOMRIGHT", 0, -4)
     flipRow:Hide()
-    local flipMatsBtn = makeButton(flipRow, "MATS", 54, 20, function()
+    local flipGapBtn = makeButton(flipRow, "AIR GAP", 56, 20, function()
+        flipperAirGap = not flipperAirGap
+        state.flipperCache = nil
+        if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipGapBtn:SetPoint("LEFT", 0, 0)
+    flipGapBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    local flipMatsBtn = makeButton(flipRow, "MATS", 42, 20, function()
         flipperMatsOnly = not flipperMatsOnly
         state.flipperCache = nil
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
         UI.Refresh()
     end)
-    flipMatsBtn:SetPoint("LEFT", 0, 0)
-    local flipFloodBtn = makeButton(flipRow, "FLOODED", 66, 20, function()
+    flipMatsBtn:SetPoint("LEFT", flipGapBtn, "RIGHT", 3, 0)
+    flipMatsBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    local flipFloodBtn = makeButton(flipRow, "FLOOD", 52, 20, function()
         flipperFloodOnly = not flipperFloodOnly
         state.flipperCache = nil
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
         UI.Refresh()
     end)
-    flipFloodBtn:SetPoint("LEFT", flipMatsBtn, "RIGHT", 4, 0)
+    flipFloodBtn:SetPoint("LEFT", flipMatsBtn, "RIGHT", 3, 0)
+    flipFloodBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
     local flipCountLbl = flipRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     flipCountLbl:SetPoint("RIGHT", -2, 0)
     flipCountLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
     flipCountLbl:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
     p._flipRow = flipRow
+    p._flipGapBtn = flipGapBtn
     p._flipMatsBtn = flipMatsBtn
     p._flipFloodBtn = flipFloodBtn
     p._flipCountLbl = flipCountLbl
@@ -850,6 +862,40 @@ local function onFlipRowEnter(self)
     local d = self._flipData
     if not d then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if d.isAirGap then
+        GameTooltip:AddLine(d.name .. "  (Commodity Air-Gap Scoop)", 0.22, 0.74, 0.97)
+        GameTooltip:AddDoubleLine("Scoop Pocket:", string.format("x%s @ avg %s (Total: %s)",
+            AM.Core.FormatQty(d.scoopQty), AM.Core.FormatGold(d.avgBuy), AM.Core.FormatGold(d.scoopCost)),
+            0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+        GameTooltip:AddDoubleLine("Next Listing Wall:", AM.Core.FormatGold(d.nextWall) .. string.format(" (+%d%% air gap)", d.gapPct or 0),
+            0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
+        GameTooltip:AddDoubleLine("Bulk Supply (50% Book):", AM.Core.FormatGold(d.bulkPrice) .. string.format(" (%s listed · %d sellers)",
+            AM.Core.FormatQty(d.qty), d.listings), 0.85, 0.90, 0.95, 0.89, 0.91, 0.94)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddDoubleLine("Net @ Next Wall (after 5%):", "+" .. AM.Core.FormatGold(d.wallProfit) .. string.format(" (+%.0f%% ROI)", d.wallRoiPct or 0),
+            0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+        if d.bulkProfit and d.bulkProfit > d.wallProfit then
+            GameTooltip:AddDoubleLine("Net @ Bulk Supply (after 5%):", "+" .. AM.Core.FormatGold(d.bulkProfit) .. string.format(" (+%.0f%% ROI)", d.bulkRoiPct or 0),
+                0.85, 0.90, 0.95, 0.20, 0.92, 0.55)
+        end
+        GameTooltip:AddDoubleLine("Pocket Share:", string.format("%.0f%% of live supply · %s", d.pocketPct or 0, d.category or "Trade"),
+            0.75, 0.82, 0.90, 0.89, 0.91, 0.94)
+        if d.velTier then
+            local vr, vg, vb = (d.velTier == "FAST") and 0.20 or ((d.velTier == "MED") and 0.22 or 0.96),
+                (d.velTier == "FAST") and 0.83 or ((d.velTier == "MED") and 0.74 or 0.62),
+                (d.velTier == "FAST") and 0.60 or ((d.velTier == "MED") and 0.97 or 0.04)
+            GameTooltip:AddDoubleLine("Supply Burn (Velocity):",
+                string.format("%s (%.0f%%/scan · ~%su/scan)", d.velTier, d.burnPct or 0, AM.Core.FormatQty(math.floor((d.avgDropUnits or 0) + 0.5))),
+                0.75, 0.82, 0.90, vr, vg, vb)
+        end
+        local ageMin = math.floor((d.scanAge or 0) / 60)
+        local ageStr = (ageMin < 1) and "just now" or (ageMin < 60 and (ageMin .. "m ago") or string.format("%dh %dm ago", math.floor(ageMin / 60), ageMin % 60))
+        GameTooltip:AddDoubleLine("Scan Freshness:", ageStr .. " (ignores historical median)", 0.58, 0.64, 0.72, 0.75, 0.82, 0.90)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Click Find at AH to open & scoop immediately.", 0.55, 0.65, 0.75, true)
+        GameTooltip:Show()
+        return
+    end
     GameTooltip:AddLine(d.name .. "  (Flip Candidate)", 0.20, 0.83, 0.60)
     GameTooltip:AddDoubleLine("Buy Now (Cheapest AH):", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
     GameTooltip:AddDoubleLine("Typical Rebound Price:", AM.Core.FormatGold(d.median) .. string.format(" (%.0f%% discount)", d.deltaPct), 0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
@@ -1097,23 +1143,46 @@ local function refreshMarket(p)
         end
         p._wlContent:SetHeight(math.max(1, #snipes * (rowH + 4)))
     elseif isFlipMode then
-        local cacheKey = tostring(flipperMatsOnly) .. "|" .. tostring(flipperFloodOnly) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
+        local cacheKey = tostring(flipperAirGap) .. "|" .. tostring(flipperMatsOnly) .. "|" .. tostring(flipperFloodOnly) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
         if not state.flipperCache or flipperCacheKey ~= cacheKey then
-            state.flipperCache = (AM.Stats and AM.Stats.GetFlipperOpportunities)
-                and AM.Stats.GetFlipperOpportunities({ matsOnly = flipperMatsOnly, requireFlood = flipperFloodOnly }) or {}
+            if flipperAirGap then
+                state.flipperCache = (AM.Stats and AM.Stats.GetCommodityAirGaps)
+                    and AM.Stats.GetCommodityAirGaps() or {}
+            else
+                state.flipperCache = (AM.Stats and AM.Stats.GetFlipperOpportunities)
+                    and AM.Stats.GetFlipperOpportunities({ matsOnly = flipperMatsOnly, requireFlood = flipperFloodOnly }) or {}
+            end
             flipperCacheKey = cacheKey
         end
         local deals = state.flipperCache
+        if p._flipGapBtn then
+            p._flipGapBtn:SetActive(flipperAirGap)
+        end
         if p._flipMatsBtn then
+            p._flipMatsBtn:SetShown(not flipperAirGap)
             p._flipMatsBtn._label:SetText(flipperMatsOnly and "MATS" or "ALL")
             p._flipMatsBtn:SetActive(flipperMatsOnly)
         end
         if p._flipFloodBtn then
-            p._flipFloodBtn._label:SetText(flipperFloodOnly and "FLOODED" or "ALL DIPS")
+            p._flipFloodBtn:SetShown(not flipperAirGap)
+            p._flipFloodBtn._label:SetText(flipperFloodOnly and "FLOOD" or "DIPS")
             p._flipFloodBtn:SetActive(flipperFloodOnly)
         end
         if p._flipCountLbl then
-            p._flipCountLbl:SetText(string.format("%d deal%s", #deals, (#deals == 1) and "" or "s"))
+            if flipperAirGap then
+                p._flipCountLbl:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+                p._flipCountLbl:SetText(string.format("%d gap%s", #deals, (#deals == 1) and "" or "s"))
+            else
+                p._flipCountLbl:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+                p._flipCountLbl:SetText(string.format("%d deal%s", #deals, (#deals == 1) and "" or "s"))
+            end
+        end
+        if p._flipFooter then
+            if flipperAirGap then
+                p._flipFooter:SetText("Live commodity air gaps (ignores median). Run Full AH to refresh.")
+            else
+                p._flipFooter:SetText("Ranked by Net Flip ROI (after 5% cut). Click for chart.")
+            end
         end
 
         local ahOpen = AM.Scanner and AM.Scanner.GetStatus().ahOpen
@@ -1164,35 +1233,52 @@ local function refreshMarket(p)
             end
 
             local isSel = (state.selectedKey == d.id)
-            local borderCol = isSel and COLORS.cyan or ((d.confidence == "HIGH") and COLORS.emerald or COLORS.border)
             r:SetSize(wlW, rowH)
-            styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
             r:ClearAllPoints()
             r:SetPoint("TOPLEFT", 0, -(i - 1) * (rowH + 4))
             r._ico:SetTexture(d.icon or AM.Core.GetItemIcon(d.id))
             r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
             r._name:SetText(d.name)
 
-            local rc = (d.netRoiPct >= 40) and COLORS.amber or COLORS.emerald
-            r._roi:SetTextColor(rc[1], rc[2], rc[3], 1)
-            r._roi:SetText(string.format("+%.0f%%", d.netRoiPct))
+            if d.isAirGap then
+                local borderCol = isSel and COLORS.cyan or (((d.wallProfit or 0) >= 5000 or (d.gapPct or 0) >= 25) and COLORS.amber or COLORS.emerald)
+                styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
+                local rc = ((d.wallProfit or 0) >= 5000) and COLORS.amber or COLORS.emerald
+                r._roi:SetTextColor(rc[1], rc[2], rc[3], 1)
+                r._roi:SetText("+" .. AM.Core.FormatGold(d.wallProfit, true))
 
-            r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-            r._prices:SetText(string.format("%s -> %s (%.0f%%)",
-                AM.Core.FormatGold(d.min, true), AM.Core.FormatGold(d.median, true), d.deltaPct))
+                r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._prices:SetText(string.format("%s -> %s (bulk %s)",
+                    AM.Core.FormatGold(d.avgBuy, true), AM.Core.FormatGold(d.nextWall, true), AM.Core.FormatGold(d.bulkPrice, true)))
 
-            local supStr = d.supplyMult and string.format("%.1fx flood", d.supplyMult) or ("x" .. AM.Core.FormatQty(d.qty))
-            local velTag = ""
-            if d.velTier == "FAST" then
-                velTag = "|cff34d399FAST|r · "
-            elseif d.velTier == "MED" then
-                velTag = "|cff38bdf8MED|r · "
-            elseif d.velTier == "SLOW" then
-                velTag = "|cfff59e0bSLOW|r · "
+                r._meta:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+                r._meta:SetText(string.format("x%s (%s) · +%.0f%% · %s",
+                    AM.Core.FormatQty(d.scoopQty), AM.Core.FormatGold(d.scoopCost, true), d.wallRoiPct or 0, d.category or "Trade"))
+            else
+                local borderCol = isSel and COLORS.cyan or ((d.confidence == "HIGH") and COLORS.emerald or COLORS.border)
+                styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
+
+                local rc = (d.netRoiPct >= 40) and COLORS.amber or COLORS.emerald
+                r._roi:SetTextColor(rc[1], rc[2], rc[3], 1)
+                r._roi:SetText(string.format("+%.0f%%", d.netRoiPct))
+
+                r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._prices:SetText(string.format("%s -> %s (%.0f%%)",
+                    AM.Core.FormatGold(d.min, true), AM.Core.FormatGold(d.median, true), d.deltaPct))
+
+                local supStr = d.supplyMult and string.format("%.1fx flood", d.supplyMult) or ("x" .. AM.Core.FormatQty(d.qty))
+                local velTag = ""
+                if d.velTier == "FAST" then
+                    velTag = "|cff34d399FAST|r · "
+                elseif d.velTier == "MED" then
+                    velTag = "|cff38bdf8MED|r · "
+                elseif d.velTier == "SLOW" then
+                    velTag = "|cfff59e0bSLOW|r · "
+                end
+                local mc = (d.confidence == "HIGH") and COLORS.emerald or COLORS.cyan
+                r._meta:SetTextColor(mc[1], mc[2], mc[3], 1)
+                r._meta:SetText(string.format("%s%s · %d/%d bnc", velTag, supStr, d.rebounds, d.dips))
             end
-            local mc = (d.confidence == "HIGH") and COLORS.emerald or COLORS.cyan
-            r._meta:SetTextColor(mc[1], mc[2], mc[3], 1)
-            r._meta:SetText(string.format("%s%s · %d/%d bnc", velTag, supStr, d.rebounds, d.dips))
 
             r._flipData = d
             r._itemID = d.id
