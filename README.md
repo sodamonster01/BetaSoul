@@ -25,4 +25,4 @@ All features are 100% free and open source with no paywalls or in-game nags. If 
 ## Credits & Authors
 **Authors:** **Vaehl & Vane (Gemini)**
 
-Designed, directed, and field-tested by **Vaehl**, and co-authored in collaboration with **Vane** (Google Gemini / Antigravity). Part of the zero-library Forever suite alongside [Vigilance](https://github.com/sodamonster01/Vigilance) and [Cadence](https://github.com/sodamonster01/Cadence).
+Designed, directed, and field-tested by **Vaehl**, and co-authored in collaboration with **Vane** (Google Gemini / Antigravity). Part of the zero-library Forever suite alongside [Vigilance](https://github.com/sodamonster01/Vigilance) and [Chronometry](https://github.com/sodamonster01/Chronometry).

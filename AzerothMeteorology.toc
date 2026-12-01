@@ -4,6 +4,7 @@
 ## Author: Vaehl & Vane (Gemini)
 ## Version: 2.4.1
 ## SavedVariables: AzerothMeteorologyDB
+## X-Curse-Project-ID: 1845230
 
 Core.lua
 Stats.lua

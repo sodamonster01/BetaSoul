@@ -1,0 +1,9 @@
+package-as: AzerothMeteorology
+enable-nolib-creation: no
+
+ignore:
+  - .github
+  - .gitignore
+  - HANDOFF.md
+  - README.md
+  - tools
