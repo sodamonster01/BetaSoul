@@ -728,10 +728,7 @@ function Logistics.GetWorthBankItems(minPct)
     end
     minPct = minPct or 0
     local ignored = (AM.settings and AM.settings.ignoredSell) or {}
-    local bankBags = { (Enum and Enum.BagIndex and Enum.BagIndex.Bank) or -1 }
-    local firstBB = (NUM_BAG_SLOTS or 4) + 1
-    local lastBB = firstBB + (NUM_BANKBAGSLOTS or 6) - 1
-    for b = firstBB, lastBB do table.insert(bankBags, b) end
+    local bankBags = (AM.Core and AM.Core.GetBankBagIDs) and AM.Core.GetBankBagIDs() or { -1, 6, 7, 8, 9, 10, 11 }
 
     for _, bag in ipairs(bankBags) do
         local slots = C_Container.GetContainerNumSlots(bag) or 0

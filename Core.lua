@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.4.0"
+AM.VERSION = "2.4.1"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -117,6 +117,39 @@ function Core.GetBagItemCount(itemID)
         if ok and type(n) == "number" then return n end
     end
     return 0
+end
+
+-- Exact bank container IDs for WoW 12.x / Forever 1.60.1 (explicitly excludes 0..ReagentBag so Bag 5 is NEVER double-counted!)
+function Core.GetBankBagIDs()
+    local maxPlayerBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or 4)
+    local out = {}
+    local seen = {}
+    local function add(id)
+        if type(id) == "number" and not seen[id] then
+            if id < 0 or id > maxPlayerBag then
+                seen[id] = true
+                table.insert(out, id)
+            end
+        end
+    end
+
+    if Enum and Enum.BagIndex then
+        if Enum.BagIndex.Bank then add(Enum.BagIndex.Bank) else add(-1) end
+        for i = 1, 7 do
+            if Enum.BagIndex["BankBag_" .. i] then add(Enum.BagIndex["BankBag_" .. i]) end
+            if Enum.BagIndex["CharacterBankTab_" .. i] then add(Enum.BagIndex["CharacterBankTab_" .. i]) end
+        end
+    else
+        add(-1)
+    end
+    -- Fallback numeric bank bag range starting strictly AFTER maxPlayerBag (e.g. 6..12)
+    if #out <= 1 then
+        local numBank = math.max(6, NUM_BANKBAGSLOTS or 6)
+        for b = maxPlayerBag + 1, maxPlayerBag + numBank do
+            add(b)
+        end
+    end
+    return out
 end
 
 -- Level-scaled Town-Run Essentials catalog (Classic / WoW: Forever 1.60.1)

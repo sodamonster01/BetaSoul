@@ -782,22 +782,21 @@ end
 
 function Ledger.SnapshotBank()
     if not AM.region or not bankOpen then return end
+    local bankBags = (AM.Core and AM.Core.GetBankBagIDs) and AM.Core.GetBankBagIDs() or { -1, 6, 7, 8, 9, 10, 11 }
+    -- Safety guard: confirm bank container slots are actually readable before overwriting entry.bank
+    local totalSlots = 0
+    if C_Container and C_Container.GetContainerNumSlots then
+        for _, b in ipairs(bankBags) do
+            totalSlots = totalSlots + (C_Container.GetContainerNumSlots(b) or 0)
+        end
+    end
+    if totalSlots <= 0 then return end
+
     local charKey = Ledger.GetCharKey()
     local entry = AM.region.assets[charKey]
     if not entry then
         entry = { bags = {}, bank = {}, updatedAt = 0 }
         AM.region.assets[charKey] = entry
-    end
-    local bankBags = {}
-    if Enum and Enum.BagIndex and Enum.BagIndex.Bank then
-        table.insert(bankBags, Enum.BagIndex.Bank)
-    else
-        table.insert(bankBags, -1)
-    end
-    local firstBank = (NUM_BAG_SLOTS or 4) + 1
-    local numBank = NUM_BANKBAGSLOTS or 6
-    for b = firstBank, firstBank + numBank - 1 do
-        table.insert(bankBags, b)
     end
     entry.bank = scanBagRange(bankBags)
     entry.updatedAt = time()
@@ -1033,6 +1032,8 @@ evFrame:RegisterEvent("BAG_UPDATE_DELAYED")
 evFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 evFrame:RegisterEvent("BANKFRAME_OPENED")
 evFrame:RegisterEvent("BANKFRAME_CLOSED")
+pcall(evFrame.RegisterEvent, evFrame, "PLAYER_BANKSLOTS_CHANGED")
+pcall(evFrame.RegisterEvent, evFrame, "BANK_TABS_CHANGED")
 evFrame:RegisterEvent("OWNED_AUCTIONS_UPDATED")
 evFrame:RegisterEvent("AUCTION_HOUSE_SHOW")
 pcall(evFrame.RegisterEvent, evFrame, "AUCTION_HOUSE_AUCTION_CREATED")
@@ -1045,13 +1046,21 @@ evFrame:SetScript("OnEvent", function(_, event)
     elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
         Ledger.SnapshotWallet()
         C_Timer.After(0.5, Ledger.SnapshotBags)
+        if bankOpen then
+            C_Timer.After(0.25, Ledger.SnapshotBank)
+        end
         if event == "BAG_UPDATE_DELAYED" and AM.Scanner and AM.Scanner.GetStatus().ahOpen then
             requestOwnedOrdersRefresh()
+        end
+    elseif event == "PLAYER_BANKSLOTS_CHANGED" or event == "BANK_TABS_CHANGED" then
+        if bankOpen then
+            C_Timer.After(0.2, Ledger.SnapshotBank)
         end
     elseif event == "BANKFRAME_OPENED" then
         bankOpen = true
         C_Timer.After(0.3, Ledger.SnapshotBank)
     elseif event == "BANKFRAME_CLOSED" then
+        Ledger.SnapshotBank()
         bankOpen = false
     elseif event == "AUCTION_HOUSE_SHOW" then
         C_Timer.After(1.2, Ledger.QueryOwnedOrders)
