@@ -17,7 +17,12 @@ Zero external libraries (no Ace3 / LibStub / LibDBIcon), zero `COMBAT_LOG_EVENT_
 2. Enable **Azeroth Meteorology** at Character Select.
 3. Click **`AM`** on the minimap ring or run `/am` (`/am help` for all commands).
 
+## Support
+All features are 100% free and open source with no paywalls or in-game nags. If **Azeroth Meteorology** helps you run your server economy and you'd like to support ongoing development of the Forever suite:
+
+- **Patreon:** https://www.patreon.com/Vaehl
+
 ## Credits & Authors
 **Authors:** **Vaehl & Vane (Gemini)**
 
-Designed, directed, and field-tested by **Vaehl**, and co-authored in collaboration with **Vane** (Google Gemini / Antigravity). Part of the zero-library Forever suite alongside **Vigilance** and **Cadence**.
+Designed, directed, and field-tested by **Vaehl**, and co-authored in collaboration with **Vane** (Google Gemini / Antigravity). Part of the zero-library Forever suite alongside [Vigilance](https://github.com/sodamonster01/Vigilance) and [Cadence](https://github.com/sodamonster01/Cadence).
