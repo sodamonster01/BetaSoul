@@ -13,6 +13,7 @@ local ledgerMobMinKills = 1     -- 1 or 10 (synced with AM.settings.hideUncalibr
 local ledgerMobPruneArmedUntil = 0
 local ledgerTradeSort = "PROFIT" -- PROFIT | SPREAD | VOL
 local assetsHorizon = 30        -- 7=7D, 30=30D, 0=ALL
+local assetsSearch = ""
 
 local function buildLedgerTab(parent)
     local p = CreateFrame("Frame", nil, parent, "BackdropTemplate")
@@ -350,6 +351,38 @@ local function buildAssetsTab(parent)
         prevH = hb
     end
 
+    local searchBox = CreateFrame("EditBox", nil, bar, "BackdropTemplate")
+    searchBox:SetSize(136, 22)
+    searchBox:SetPoint("RIGHT", prevH, "LEFT", -6, 0)
+    searchBox:SetAutoFocus(false)
+    searchBox:SetFont(STANDARD_TEXT_FONT, 10, "")
+    searchBox:SetTextInsets(6, 6, 0, 0)
+    searchBox:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    styleBox(searchBox, COLORS.panel, COLORS.border)
+    local sph = searchBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sph:SetPoint("LEFT", 6, 0)
+    sph:SetFont(STANDARD_TEXT_FONT, 9, "")
+    sph:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 0.7)
+    sph:SetText("Search item or alt...")
+    searchBox:SetScript("OnTextChanged", function(self)
+        local txt = self:GetText() or ""
+        sph:SetShown(txt == "")
+        assetsSearch = txt:lower():match("^%s*(.-)%s*$") or ""
+        UI.RequestRefresh()
+    end)
+    searchBox:SetScript("OnEscapePressed", function(self)
+        self:SetText("")
+        self:ClearFocus()
+    end)
+    searchBox:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+    end)
+    UI.AttachTooltip(searchBox, {
+        title = "Search Across All Alts",
+        lines = { "Filter your empire inventory by item name (e.g. 'iron') or character name (e.g. 'vaehl'). Press Esc to clear." },
+    })
+    p._searchBox = searchBox
+
     -- 5 Net-Worth & DE Snipe Profit KPI cards
     local kpiStrip = CreateFrame("Frame", nil, p)
     kpiStrip:SetHeight(50)
@@ -598,7 +631,7 @@ local function refreshLedger(p)
         if td.bestItem and td.bestItem.estFlipProfit then
             p._kpis[4]._val:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
             local bName = td.bestItem.name or "?"
-            if #bName > 16 then bName = bName:sub(1, 15) .. "…" end
+            if #bName > 16 then bName = bName:sub(1, 13) .. "..." end
             local bs = td.bestItem.estFlipProfit >= 0 and "+" or ""
             p._kpis[4]._val:SetText(bName .. " " .. bs .. AM.Core.FormatGold(td.bestItem.estFlipProfit, true))
         else
@@ -1078,10 +1111,22 @@ local function refreshAssets(p)
     p._content:SetWidth(rowW)
     local whoX = math.max(260, math.floor(rowW * 0.36))
 
+    local displayList = list
+    if assetsSearch and assetsSearch ~= "" then
+        displayList = {}
+        for _, a in ipairs(list) do
+            local nm = (a.name or ""):lower()
+            local wh = (a.breakdown or ""):lower()
+            if nm:find(assetsSearch, 1, true) or wh:find(assetsSearch, 1, true) then
+                table.insert(displayList, a)
+            end
+        end
+    end
+
     for _, r in ipairs(p._rows) do r:Hide() end
-    local shown = math.min(#list, 120)
+    local shown = math.min(#displayList, 120)
     for i = 1, shown do
-        local a = list[i]
+        local a = displayList[i]
         local r = p._rows[i]
         if not r then
             r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")

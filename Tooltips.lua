@@ -33,7 +33,8 @@ local function appendMarketLines(tooltip, itemID)
     local sale = (AM.Ledger and AM.Ledger.GetSaleStats) and AM.Ledger.GetSaleStats(itemID, itemName) or nil
     local smeltBasis = (not basis) and (AM.Ledger and AM.Ledger.GetSmeltCostBasis) and AM.Ledger.GetSmeltCostBasis(itemID, itemName) or nil
     local de = (AM.Stats and AM.Stats.GetDisenchantValue) and AM.Stats.GetDisenchantValue(itemID) or nil
-    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not sale) and (not smeltBasis) and (not de) then return end
+    local owned = (AM.Ledger and AM.Ledger.GetOwnedSummary) and AM.Ledger.GetOwnedSummary(itemID) or nil
+    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not sale) and (not smeltBasis) and (not de) and (not owned) then return end
     sum = sum or {}
 
     tooltip:AddLine(" ")
@@ -325,6 +326,36 @@ local function appendMarketLines(tooltip, itemID)
                 aR, aG, aB
             )
         end
+    end
+
+    -- Known Profession Craft Profit (when any character knows a recipe producing this item)
+    if AM.CraftProfit and AM.CraftProfit.GetKnownCraftSummary then
+        local cr = AM.CraftProfit.GetKnownCraftSummary(itemID)
+        if cr and cr.profit ~= nil then
+            local sign = cr.profit >= 0 and "+" or ""
+            local cR, cG, cB = (cr.profit >= 0) and 0.20 or 0.96, (cr.profit >= 0) and 0.83 or 0.36, (cr.profit >= 0) and 0.60 or 0.36
+            local who = (cr.crafter and cr.crafter ~= "") and (" (" .. cr.crafter .. ")") or ""
+            tooltip:AddDoubleLine(
+                "  Craft Cost" .. who .. ": " .. AM.Core.FormatGoldColored(cr.matCost, true),
+                string.format("%s%s (%+.0f%% · %s)", sign, AM.Core.FormatGold(cr.profit, true), cr.roiPct or 0, cr.profit >= 0 and "CRAFT" or "BUY"),
+                0.75, 0.82, 0.90,
+                cR, cG, cB
+            )
+        end
+    end
+
+    -- Cross-alt ownership rollup (bags + bank + active AH orders across all characters)
+    if owned and owned.total and owned.total > 0 then
+        local rightStr = owned.text or ""
+        if #rightStr > 44 then
+            rightStr = rightStr:sub(1, 41) .. "..."
+        end
+        tooltip:AddDoubleLine(
+            "  Owned (" .. AM.Core.FormatQty(owned.total) .. "):",
+            rightStr,
+            0.75, 0.82, 0.90,
+            0.22, 0.74, 0.97
+        )
     end
 end
 

@@ -191,8 +191,142 @@ function CraftProfit.GetSmeltComparison(itemID)
     return nil
 end
 
--- Evaluate any selected TradeSkill / Profession recipe using live AH prices
-function CraftProfit.EvaluateRecipe(recipeID)
+-- Common Classic vendor-sold crafting reagents (exact copper buy price so overpriced AH listings don't skew mat cost)
+local VENDOR_REAGENTS = {
+    [3857]  = 500,   -- Coal (5s)
+    [2880]  = 100,   -- Weak Flux (1s)
+    [3466]  = 2000,  -- Strong Flux (20s)
+    [18567] = 15000, -- Elemental Flux (1g 50s)
+    [3371]  = 5,     -- Empty Vial (5c)
+    [3372]  = 40,    -- Leaded Vial (40c)
+    [8925]  = 250,   -- Crystal Vial (2s 50c)
+    [2320]  = 10,    -- Coarse Thread (10c)
+    [2321]  = 100,   -- Fine Thread (1s)
+    [4291]  = 500,   -- Silken Thread (5s)
+    [8343]  = 2000,  -- Heavy Silken Thread (20s)
+    [14341] = 5000,  -- Rune Thread (50s)
+    [2324]  = 25,    -- Bleach (25c)
+    [2604]  = 50,    -- Red Dye (50c)
+    [2605]  = 100,   -- Green Dye (1s)
+    [4340]  = 350,   -- Gray Dye (3s 50c)
+    [4341]  = 500,   -- Yellow Dye (5s)
+    [4342]  = 1000,  -- Purple Dye (10s)
+    [6260]  = 50,    -- Blue Dye (50c)
+    [6261]  = 1000,  -- Orange Dye (10s)
+    [10290] = 2500,  -- Pink Dye (25s)
+    [4289]  = 50,    -- Salt (50c)
+    [2678]  = 10,    -- Mild Spices (10c)
+    [2692]  = 40,    -- Hot Spices (40c)
+    [3713]  = 160,   -- Soothing Spices (1s 60c)
+    [159]   = 5,     -- Refreshing Spring Water (5c)
+    [1179]  = 25,    -- Ice Cold Milk (25c)
+    [4470]  = 38,    -- Simple Wood (38c)
+    [11291] = 4500,  -- Star Wood (45s)
+    [10647] = 2000,  -- Engineer's Ink (20s)
+    [10648] = 10,    -- Blank Parchment (10c)
+}
+
+local function getReagentUnitPrice(itemID)
+    if not itemID or itemID <= 0 then return nil, false end
+    local vPrice = VENDOR_REAGENTS[itemID]
+    local ahP = AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(itemID) or nil
+    if vPrice and vPrice > 0 then
+        if ahP and ahP > 0 and ahP < vPrice then
+            return ahP, false
+        end
+        return vPrice, true
+    end
+    if ahP and ahP > 0 then
+        return ahP, false
+    end
+    local _, _, _, _, _, _, _, _, _, _, sellPrice = AM.Core.GetItemInfo(itemID)
+    if sellPrice and sellPrice > 0 then
+        return sellPrice * 4, true
+    end
+    return nil, false
+end
+
+local function parseItemIDFromLink(link)
+    if type(link) ~= "string" then return nil end
+    return tonumber(link:match("item:(%d+)"))
+end
+
+local function evaluateReagentList(recipeKey, name, outItemID, outQty, reagentSpec, profName, isClassicIdx)
+    if not outItemID or outItemID <= 0 then return nil end
+    outQty = math.max(1, tonumber(outQty) or 1)
+
+    local outAH = AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(outItemID) or nil
+    local outName, _, _, _, _, _, _, _, _, outIcon, outSell = AM.Core.GetItemInfo(outItemID)
+    local matCost = 0
+    local missingMats = 0
+    local reagents = {}
+    local craftableAlts = nil
+
+    for _, rs in ipairs(reagentSpec or {}) do
+        local rID = rs.id
+        local rQty = math.max(1, tonumber(rs.qty) or 1)
+        if rID and rID > 0 then
+            local p, isVend = getReagentUnitPrice(rID)
+            local rName = AM.Core.GetItemInfo(rID) or rs.name or ("Item #" .. tostring(rID))
+            local owned = (AM.Ledger and AM.Ledger.GetOwnedSummary) and AM.Ledger.GetOwnedSummary(rID) or nil
+            local ownCnt = (owned and owned.total) or 0
+            local canMake = math.floor(ownCnt / rQty)
+            if craftableAlts == nil or canMake < craftableAlts then
+                craftableAlts = canMake
+            end
+            if p and p > 0 then
+                matCost = matCost + (p * rQty)
+            else
+                missingMats = missingMats + 1
+            end
+            table.insert(reagents, {
+                id = rID,
+                name = rName,
+                qty = rQty,
+                unitPrice = p,
+                totalCost = (p and p > 0) and (p * rQty) or nil,
+                isVendor = isVend,
+                owned = ownCnt,
+            })
+        end
+    end
+
+    local outNet = (outAH and outAH > 0) and math.floor((outAH * outQty) * 0.95) or nil
+    local vendorNet = (outSell and outSell > 0) and math.floor(outSell * outQty) or nil
+    local bestRev = outNet
+    local revSource = "AH"
+    if vendorNet and (not bestRev or vendorNet > bestRev) then
+        bestRev = vendorNet
+        revSource = "NPC"
+    end
+
+    local profit = (bestRev and matCost > 0 and missingMats == 0) and (bestRev - matCost) or nil
+    local roiPct = (profit and matCost > 0) and ((profit / matCost) * 100) or nil
+
+    return {
+        recipeID = (not isClassicIdx) and recipeKey or nil,
+        classicIndex = isClassicIdx and recipeKey or nil,
+        name = name or outName or "Recipe",
+        prof = profName or "",
+        outItemID = outItemID,
+        outIcon = outIcon or (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(outItemID)),
+        outQty = outQty,
+        matCost = matCost,
+        outAH = outAH,
+        outNet = outNet,
+        vendorNet = vendorNet,
+        bestRev = bestRev,
+        revSource = revSource,
+        profit = profit,
+        roiPct = roiPct,
+        missingMats = missingMats,
+        reagents = reagents,
+        craftableAlts = craftableAlts or 0,
+    }
+end
+
+-- Evaluate any modern C_TradeSkillUI recipe using live AH + vendor prices
+function CraftProfit.EvaluateRecipe(recipeID, profName)
     if not recipeID or not C_TradeSkillUI or not C_TradeSkillUI.GetRecipeSchematic then return nil end
     local okS, schem = pcall(C_TradeSkillUI.GetRecipeSchematic, recipeID, false)
     if not okS or type(schem) ~= "table" then return nil end
@@ -201,89 +335,391 @@ function CraftProfit.EvaluateRecipe(recipeID)
     if not outItemID or outItemID <= 0 then return nil end
     local outQty = math.max(1, ((schem.quantityMin or 1) + (schem.quantityMax or schem.quantityMin or 1)) * 0.5)
 
-    local outAH = AM.Core.GetBestKnownPrice(outItemID)
-    local matCost = 0
-    local missingMats = 0
-
+    local reagentSpec = {}
     if type(schem.reagentSlotSchematics) == "table" then
         for _, slot in ipairs(schem.reagentSlotSchematics) do
             if slot.required ~= false and type(slot.reagents) == "table" and slot.reagents[1] then
                 local rID = slot.reagents[1].itemID
                 local rQty = slot.quantityRequired or 1
-                if rID then
-                    local p = AM.Core.GetBestKnownPrice(rID)
-                    if not p or p <= 0 then
-                        -- Fallback for vendor-sold reagents (like Coal / Flux)
-                        local _, _, _, _, _, _, _, _, _, _, sellPrice = AM.Core.GetItemInfo(rID)
-                        if sellPrice and sellPrice > 0 then p = sellPrice * 4 end
-                    end
-                    if p and p > 0 then
-                        matCost = matCost + (p * rQty)
-                    else
-                        missingMats = missingMats + 1
+                if rID and rID > 0 then
+                    table.insert(reagentSpec, { id = rID, qty = rQty })
+                end
+            end
+        end
+    end
+    return evaluateReagentList(recipeID, schem.name, outItemID, outQty, reagentSpec, profName, false)
+end
+
+-- Evaluate Classic TradeSkillFrame index (Alchemy, BS, Cooking, Eng, LW, Tailoring, Smelting)
+function CraftProfit.EvaluateClassicTradeSkill(idx, profName)
+    if not idx or idx <= 0 or not GetTradeSkillInfo or not GetTradeSkillItemLink then return nil end
+    local okI, skillName, skillType = pcall(GetTradeSkillInfo, idx)
+    if not okI or not skillName or skillType == "header" or skillType == "subheader" then return nil end
+    local okL, outLink = pcall(GetTradeSkillItemLink, idx)
+    local outItemID = okL and parseItemIDFromLink(outLink) or nil
+    if not outItemID or outItemID <= 0 then return nil end
+
+    local minMade, maxMade = 1, 1
+    if GetTradeSkillNumMade then
+        local okM, mn, mx = pcall(GetTradeSkillNumMade, idx)
+        if okM and tonumber(mn) then
+            minMade = math.max(1, tonumber(mn))
+            maxMade = math.max(minMade, tonumber(mx) or minMade)
+        end
+    end
+    local outQty = (minMade + maxMade) * 0.5
+
+    local reagentSpec = {}
+    local numR = (GetTradeSkillNumReagents and select(2, pcall(GetTradeSkillNumReagents, idx))) or 0
+    for r = 1, numR do
+        local okRL, rLink = pcall(GetTradeSkillReagentItemLink, idx, r)
+        local rID = okRL and parseItemIDFromLink(rLink) or nil
+        local okRI, rName, _, rCount = pcall(GetTradeSkillReagentInfo, idx, r)
+        if rID and rID > 0 then
+            table.insert(reagentSpec, { id = rID, name = okRI and rName or nil, qty = (okRI and tonumber(rCount)) or 1 })
+        end
+    end
+    return evaluateReagentList(idx, skillName, outItemID, outQty, reagentSpec, profName, true)
+end
+
+-- Persist known recipes into AM.region.knownCrafts so Tooltips can show live Craft Profit anywhere
+local function cacheEvaluatedRecipe(ev, crafterName)
+    if not ev or not ev.outItemID or not AM.region then return end
+    if type(AM.region.knownCrafts) ~= "table" then AM.region.knownCrafts = {} end
+    if not ev.reagents or #ev.reagents == 0 then return end
+    local rSave = {}
+    for _, rg in ipairs(ev.reagents) do
+        table.insert(rSave, { id = rg.id, qty = rg.qty })
+    end
+    AM.region.knownCrafts[ev.outItemID] = {
+        name = ev.name,
+        prof = ev.prof or "",
+        crafter = crafterName or (AM.Ledger and AM.Ledger.GetCharKey and AM.Ledger.GetCharKey()) or "",
+        outQty = ev.outQty or 1,
+        reagents = rSave,
+        t = time(),
+    }
+end
+
+-- Live craft profit lookup for any itemID from any character's scanned profession book
+function CraftProfit.GetKnownCraftSummary(itemID)
+    if not itemID or not AM.region or type(AM.region.knownCrafts) ~= "table" then return nil end
+    local rec = AM.region.knownCrafts[itemID]
+    if type(rec) ~= "table" or type(rec.reagents) ~= "table" or #rec.reagents == 0 then return nil end
+    local ev = evaluateReagentList(nil, rec.name, itemID, rec.outQty or 1, rec.reagents, rec.prof, false)
+    if not ev or ev.profit == nil then return nil end
+    ev.crafter = rec.crafter or ""
+    return ev
+end
+
+-- Scan all recipes in the currently open Profession window & return ranked profit list
+function CraftProfit.ScanOpenProfession()
+    local results = {}
+    local profName = ""
+    local crafter = (AM.Ledger and AM.Ledger.GetCharKey and AM.Ledger.GetCharKey()) or ""
+
+    if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs and C_TradeSkillUI.GetRecipeSchematic then
+        if C_TradeSkillUI.GetBaseProfessionInfo then
+            local okP, pInfo = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+            if okP and type(pInfo) == "table" and pInfo.professionName then
+                profName = pInfo.professionName
+            end
+        end
+        local okAll, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
+        if okAll and type(ids) == "table" and #ids > 0 then
+            for _, rid in ipairs(ids) do
+                local okInfo, rInfo = pcall(C_TradeSkillUI.GetRecipeInfo, rid)
+                if okInfo and type(rInfo) == "table" and rInfo.learned then
+                    local ev = CraftProfit.EvaluateRecipe(rid, profName)
+                    if ev then
+                        cacheEvaluatedRecipe(ev, crafter)
+                        if ev.matCost > 0 and (ev.outNet or ev.vendorNet) then
+                            table.insert(results, ev)
+                        end
                     end
                 end
             end
         end
     end
 
-    local outNet = outAH and math.floor((outAH * outQty) * 0.95) or nil
-    local profit = (outNet and matCost > 0) and (outNet - matCost) or nil
+    if #results == 0 and GetNumTradeSkills and GetTradeSkillInfo then
+        if GetTradeSkillLine then
+            local okL, ln = pcall(GetTradeSkillLine)
+            if okL and type(ln) == "string" then profName = ln end
+        end
+        local okN, total = pcall(GetNumTradeSkills)
+        if okN and type(total) == "number" and total > 0 then
+            for idx = 1, total do
+                local ev = CraftProfit.EvaluateClassicTradeSkill(idx, profName)
+                if ev then
+                    cacheEvaluatedRecipe(ev, crafter)
+                    if ev.matCost > 0 and (ev.outNet or ev.vendorNet) then
+                        table.insert(results, ev)
+                    end
+                end
+            end
+        end
+    end
 
-    return {
-        recipeID = recipeID,
-        name = schem.name or "Recipe",
-        outItemID = outItemID,
-        outQty = outQty,
-        matCost = matCost,
-        outNet = outNet,
-        profit = profit,
-        missingMats = missingMats,
-    }
+    table.sort(results, function(a, b)
+        local pa = a.profit or -1e12
+        local pb = b.profit or -1e12
+        if pa ~= pb then return pa > pb end
+        return (a.name or "") < (b.name or "")
+    end)
+    return results, profName
 end
 
 -- =========================================================================
--- PROFESSION / SMELTING WINDOW OVERLAY BAR
+-- PROFESSION WINDOW OVERLAY BAR + COLLAPSIBLE TOP CRAFTS DRAWER
 -- =========================================================================
 local profBar = nil
+local topDrawer = nil
+local topOnlyProfit = true
+local lastProfResults = {}
+local lastProfName = ""
+local lastSelectedEval = nil
 
-local function styleBox(f)
+local function styleBox(f, borderCol)
     if not f or not f.SetBackdrop then return end
     f:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8X8",
         edgeFile = "Interface\\Buttons\\WHITE8X8",
         edgeSize = 1,
     })
+    local bc = borderCol or COLORS.cyan
     f:SetBackdropColor(COLORS.bg[1], COLORS.bg[2], COLORS.bg[3], COLORS.bg[4])
-    f:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.9)
+    f:SetBackdropBorderColor(bc[1], bc[2], bc[3], 0.9)
 end
 
-local function updateProfBar(recipeID)
+local function showEvalTooltip(owner, ev)
+    if not ev then return end
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    local title = tostring(ev.name or "Recipe") .. ((ev.outQty and ev.outQty > 1) and (" (x" .. tostring(ev.outQty) .. ")") or "")
+    GameTooltip:AddLine(title, 0.22, 0.74, 0.97)
+    if ev.matCost and ev.matCost > 0 then
+        GameTooltip:AddDoubleLine("Total Mat Cost:", AM.Core.FormatGold(ev.matCost), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+    end
+    if ev.outNet then
+        GameTooltip:AddDoubleLine("AH Net Sell (after 5%):", AM.Core.FormatGold(ev.outNet), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+    end
+    if ev.vendorNet and ev.vendorNet > 0 then
+        GameTooltip:AddDoubleLine("NPC Vendor Value:", AM.Core.FormatGold(ev.vendorNet), 0.75, 0.82, 0.90, 0.75, 0.82, 0.90)
+    end
+    if ev.profit ~= nil then
+        local pos = ev.profit >= 0
+        GameTooltip:AddDoubleLine("Net Craft Profit:",
+            string.format("%s%s (%+.0f%% ROI)", pos and "+" or "", AM.Core.FormatGold(ev.profit), ev.roiPct or 0),
+            0.75, 0.82, 0.90, pos and 0.20 or 0.96, pos and 0.83 or 0.36, pos and 0.60 or 0.36)
+    end
+    if ev.craftableAlts and ev.craftableAlts > 0 then
+        GameTooltip:AddDoubleLine("Craftable From Your Alts:", tostring(ev.craftableAlts) .. "x in bags/bank", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+    end
+    if ev.reagents and #ev.reagents > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Reagents Breakdown:", 0.58, 0.64, 0.72)
+        for _, rg in ipairs(ev.reagents) do
+            local pStr = rg.totalCost and AM.Core.FormatGold(rg.totalCost, true) or "unscanned"
+            local vTag = rg.isVendor and " (vendor)" or ""
+            local oTag = (rg.owned and rg.owned > 0) and (" [own " .. AM.Core.FormatQty(rg.owned) .. "]") or ""
+            GameTooltip:AddDoubleLine(
+                string.format("  %dx %s", rg.qty, rg.name),
+                pStr .. vTag .. oTag,
+                0.85, 0.90, 0.95, rg.totalCost and 0.89 or 0.96, rg.totalCost and 0.91 or 0.62, rg.totalCost and 0.94 or 0.04)
+        end
+    end
+    GameTooltip:Show()
+end
+
+local function refreshTopDrawer()
+    if not topDrawer or not topDrawer:IsShown() then return end
+    local list = {}
+    local profCount = 0
+    for _, ev in ipairs(lastProfResults) do
+        if ev.profit and ev.profit > 0 then profCount = profCount + 1 end
+        if (not topOnlyProfit) or (ev.profit and ev.profit > 0) then
+            table.insert(list, ev)
+        end
+    end
+    topDrawer._title:SetText(string.format("%s  |cff34d399(%d profitable)|r",
+        (lastProfName ~= "" and lastProfName:upper() or "PROFESSION"), profCount))
+    topDrawer._filterBtn._label:SetText(topOnlyProfit and "+PROFIT" or "ALL")
+
+    for _, r in ipairs(topDrawer._rows) do r:Hide() end
+    if #list == 0 then
+        topDrawer._empty:SetText(topOnlyProfit
+            and "No profitable crafts at current AH prices.\nClick +PROFIT -> ALL to view all priced recipes, or run FULL AH."
+            or "No AH prices cached for this profession yet.\nRun FULL AH at the Auction House first.")
+        topDrawer._empty:Show()
+        topDrawer._content:SetHeight(1)
+        return
+    end
+    topDrawer._empty:Hide()
+
+    local shown = math.min(#list, 60)
+    for i = 1, shown do
+        local ev = list[i]
+        local r = topDrawer._rows[i]
+        if not r then
+            r = CreateFrame("Button", nil, topDrawer._content, "BackdropTemplate")
+            r:SetSize(258, 34)
+            r._ico = r:CreateTexture(nil, "ARTWORK")
+            r._ico:SetSize(20, 20)
+            r._ico:SetPoint("LEFT", 5, 0)
+            r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 6, -1)
+            r._name:SetPoint("RIGHT", r, "RIGHT", -76, 0)
+            r._name:SetJustifyH("LEFT")
+            r._name:SetWordWrap(false)
+            r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+            r._sub = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            r._sub:SetPoint("BOTTOMLEFT", r._ico, "BOTTOMRIGHT", 6, 1)
+            r._sub:SetPoint("RIGHT", r, "RIGHT", -76, 0)
+            r._sub:SetJustifyH("LEFT")
+            r._sub:SetWordWrap(false)
+            r._sub:SetFont(STANDARD_TEXT_FONT, 8, "")
+            r._sub:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._val = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            r._val:SetPoint("RIGHT", -6, 0)
+            r._val:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+            r:SetScript("OnEnter", function(self)
+                if self._ev then showEvalTooltip(self, self._ev) end
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r:SetScript("OnClick", function(self)
+                local e = self._ev
+                if not e then return end
+                if e.recipeID and C_TradeSkillUI and C_TradeSkillUI.OpenRecipe then
+                    pcall(C_TradeSkillUI.OpenRecipe, e.recipeID)
+                elseif e.classicIndex and SelectTradeSkill then
+                    pcall(SelectTradeSkill, e.classicIndex)
+                    if TradeSkillFrame_SetSelection then pcall(TradeSkillFrame_SetSelection, e.classicIndex) end
+                end
+            end)
+            topDrawer._rows[i] = r
+        end
+        local pos = (ev.profit or 0) > 0
+        styleBox(r, pos and COLORS.emerald or COLORS.border)
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", 0, -(i - 1) * 36)
+        r._ev = ev
+        r._ico:SetTexture(ev.outIcon or 134400)
+        r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+        r._name:SetText(ev.name)
+        local ownTag = (ev.craftableAlts and ev.craftableAlts > 0) and (" · |cff38bdf8can make " .. ev.craftableAlts .. "|r") or ""
+        local srcTag = (ev.revSource == "NPC") and " [NPC]" or ""
+        r._sub:SetText(string.format("%s -> %s%s%s",
+            AM.Core.FormatGold(ev.matCost, true), AM.Core.FormatGold(ev.bestRev or 0, true), srcTag, ownTag))
+        local c = pos and COLORS.emerald or COLORS.crimson
+        r._val:SetTextColor(c[1], c[2], c[3], 1)
+        if ev.profit ~= nil then
+            r._val:SetText(string.format("%s%s", pos and "+" or "", AM.Core.FormatGold(ev.profit, true)))
+        else
+            r._val:SetText("--")
+        end
+        r:Show()
+    end
+    topDrawer._content:SetHeight(math.max(1, shown * 36))
+end
+
+local function ensureTopDrawer(host)
+    if not host then return nil end
+    if not topDrawer then
+        local d = CreateFrame("Frame", "AMCraftTopDrawer", host, "BackdropTemplate")
+        d:SetSize(294, 380)
+        d:SetPoint("TOPLEFT", host, "TOPRIGHT", 32, 0)
+        d:SetFrameLevel(host:GetFrameLevel() + 25)
+        styleBox(d, COLORS.cyan)
+
+        local hdr = CreateFrame("Frame", nil, d, "BackdropTemplate")
+        hdr:SetHeight(26)
+        hdr:SetPoint("TOPLEFT", 1, -1)
+        hdr:SetPoint("TOPRIGHT", -1, -1)
+        styleBox(hdr, COLORS.border)
+
+        local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        title:SetPoint("LEFT", 8, 0)
+        title:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+        title:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+        d._title = title
+
+        local filterBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
+        filterBtn:SetSize(54, 18)
+        filterBtn:SetPoint("RIGHT", -24, 0)
+        styleBox(filterBtn, COLORS.border)
+        local fl = filterBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fl:SetPoint("CENTER")
+        fl:SetFont(STANDARD_TEXT_FONT, 8, "")
+        fl:SetText("+PROFIT")
+        filterBtn._label = fl
+        filterBtn:SetScript("OnClick", function()
+            topOnlyProfit = not topOnlyProfit
+            refreshTopDrawer()
+        end)
+        d._filterBtn = filterBtn
+
+        local closeBtn = CreateFrame("Button", nil, hdr, "BackdropTemplate")
+        closeBtn:SetSize(18, 18)
+        closeBtn:SetPoint("RIGHT", -4, 0)
+        styleBox(closeBtn, COLORS.border)
+        local cl = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        cl:SetPoint("CENTER")
+        cl:SetFont(STANDARD_TEXT_FONT, 9, "")
+        cl:SetText("×")
+        closeBtn:SetScript("OnClick", function() d:Hide() end)
+
+        local sf = CreateFrame("ScrollFrame", nil, d, "UIPanelScrollFrameTemplate")
+        sf:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 6, -6)
+        sf:SetPoint("BOTTOMRIGHT", d, "BOTTOMRIGHT", -24, 6)
+        local content = CreateFrame("Frame", nil, sf)
+        content:SetSize(258, 1)
+        sf:SetScrollChild(content)
+        d._content = content
+        d._rows = {}
+
+        local emptyLbl = d:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        emptyLbl:SetPoint("CENTER", sf, "CENTER", 0, 0)
+        emptyLbl:SetWidth(240)
+        emptyLbl:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+        emptyLbl:Hide()
+        d._empty = emptyLbl
+
+        d:Hide()
+        topDrawer = d
+    else
+        topDrawer:SetParent(host)
+        topDrawer:ClearAllPoints()
+        topDrawer:SetPoint("TOPLEFT", host, "TOPRIGHT", 32, 0)
+        topDrawer:SetFrameLevel(host:GetFrameLevel() + 25)
+    end
+    return topDrawer
+end
+
+local function updateProfBarFromEval(ev)
     if not profBar then return end
-    if not recipeID then
-        profBar._txt:SetText("|cff38bdf8AM Craft:|r |cff64748bSelect a recipe to compare Mat Cost vs AH Net|r")
-        profBar._res:SetText("")
-        return
-    end
-    local ev = CraftProfit.EvaluateRecipe(recipeID)
+    lastSelectedEval = ev
     if not ev then
-        profBar._txt:SetText("|cff38bdf8AM Craft:|r |cff64748bNo tradeable output item|r")
+        profBar._txt:SetText("|cff38bdf8AM Craft:|r |cff64748bSelect a recipe to see Mat Cost vs AH Net Profit (hover for breakdown)|r")
         profBar._res:SetText("")
         return
     end
+    cacheEvaluatedRecipe(ev)
 
     local matStr = ev.matCost > 0 and AM.Core.FormatGold(ev.matCost, true) or "--"
-    local outStr = ev.outNet and AM.Core.FormatGold(ev.outNet, true) or "unscanned"
+    local outStr = ev.bestRev and AM.Core.FormatGold(ev.bestRev, true) or "unscanned"
+    local srcLbl = (ev.revSource == "NPC") and "NPC" or "AH Net"
     local missStr = ev.missingMats > 0 and (" |cfff59e0b(?" .. ev.missingMats .. " mat)|r") or ""
-    profBar._txt:SetText(string.format("|cff38bdf8AM Craft:|r Mats %s  ->  AH Net %s%s", matStr, outStr, missStr))
+    local altStr = (ev.craftableAlts and ev.craftableAlts > 0) and (" · |cff38bdf8own " .. ev.craftableAlts .. "x|r") or ""
+    profBar._txt:SetText(string.format("|cff38bdf8AM Craft:|r Mats %s -> %s %s%s%s", matStr, srcLbl, outStr, altStr, missStr))
 
-    if ev.profit then
+    if ev.profit ~= nil then
+        local roiStr = ev.roiPct and string.format(" (%+.0f%%)", ev.roiPct) or ""
         if ev.profit > 0 then
             profBar._res:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
-            profBar._res:SetText("+" .. AM.Core.FormatGold(ev.profit, true) .. " CRAFT")
+            profBar._res:SetText("+" .. AM.Core.FormatGold(ev.profit, true) .. roiStr .. " CRAFT")
         else
             profBar._res:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
-            profBar._res:SetText(AM.Core.FormatGold(ev.profit, true) .. " SELL RAW")
+            profBar._res:SetText(AM.Core.FormatGold(ev.profit, true) .. roiStr .. " LOSS")
         end
     else
         profBar._res:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
@@ -291,8 +727,39 @@ local function updateProfBar(recipeID)
     end
 end
 
+local function updateProfBar(recipeID)
+    if not recipeID then
+        updateProfBarFromEval(nil)
+        return
+    end
+    updateProfBarFromEval(CraftProfit.EvaluateRecipe(recipeID, lastProfName))
+end
+
+local function refreshProfScanCount()
+    lastProfResults, lastProfName = CraftProfit.ScanOpenProfession()
+    local profCnt = 0
+    for _, ev in ipairs(lastProfResults) do
+        if ev.profit and ev.profit > 0 then profCnt = profCnt + 1 end
+    end
+    if profBar and profBar._topBtn then
+        profBar._topBtn._label:SetText("Top Crafts (" .. profCnt .. ")")
+        if profCnt > 0 then
+            styleBox(profBar._topBtn, COLORS.emerald)
+            profBar._topBtn._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+        else
+            styleBox(profBar._topBtn, COLORS.border)
+            profBar._topBtn._label:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+        end
+    end
+    if topDrawer and topDrawer:IsShown() then
+        refreshTopDrawer()
+    end
+end
+
 local function ensureProfBar()
-    local host = ProfessionsFrame or TradeSkillFrame
+    local host = (ProfessionsFrame and ProfessionsFrame:IsShown() and ProfessionsFrame)
+        or (TradeSkillFrame and TradeSkillFrame:IsShown() and TradeSkillFrame)
+        or ProfessionsFrame or TradeSkillFrame
     if not host then return end
     if not profBar then
         local bar = CreateFrame("Frame", "AMCraftProfitBar", host, "BackdropTemplate")
@@ -300,40 +767,107 @@ local function ensureProfBar()
         bar:SetPoint("BOTTOMLEFT", host, "TOPLEFT", 4, 2)
         bar:SetPoint("BOTTOMRIGHT", host, "TOPRIGHT", -4, 2)
         bar:SetFrameLevel(host:GetFrameLevel() + 25)
-        styleBox(bar)
+        bar:EnableMouse(true)
+        styleBox(bar, COLORS.cyan)
 
-        local txt = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        txt:SetPoint("LEFT", 8, 0)
-        txt:SetFont(STANDARD_TEXT_FONT, 10, "")
-        bar._txt = txt
+        local topBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
+        topBtn:SetSize(88, 18)
+        topBtn:SetPoint("RIGHT", -4, 0)
+        styleBox(topBtn, COLORS.border)
+        local tbl = topBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        tbl:SetPoint("CENTER")
+        tbl:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
+        tbl:SetText("Top Crafts (0)")
+        topBtn._label = tbl
+        topBtn:SetScript("OnClick", function()
+            local h = bar:GetParent()
+            local d = ensureTopDrawer(h)
+            if not d then return end
+            if d:IsShown() then
+                d:Hide()
+            else
+                refreshProfScanCount()
+                d:Show()
+                refreshTopDrawer()
+            end
+        end)
+        topBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Top Profitable Crafts", 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("Opens a side drawer ranking every recipe you know in this profession by net AH profit (after 5% cut).", 0.85, 0.90, 0.95, true)
+            GameTooltip:Show()
+        end)
+        topBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        bar._topBtn = topBtn
 
         local res = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        res:SetPoint("RIGHT", -8, 0)
+        res:SetPoint("RIGHT", topBtn, "LEFT", -8, 0)
         res:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
         bar._res = res
 
+        local txt = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        txt:SetPoint("LEFT", 8, 0)
+        txt:SetPoint("RIGHT", res, "LEFT", -8, 0)
+        txt:SetJustifyH("LEFT")
+        txt:SetWordWrap(false)
+        txt:SetFont(STANDARD_TEXT_FONT, 10, "")
+        bar._txt = txt
+
+        bar:SetScript("OnEnter", function(self)
+            if lastSelectedEval then
+                showEvalTooltip(self, lastSelectedEval)
+            end
+        end)
+        bar:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
         profBar = bar
+    else
+        profBar:SetParent(host)
+        profBar:ClearAllPoints()
+        profBar:SetPoint("BOTTOMLEFT", host, "TOPLEFT", 4, 2)
+        profBar:SetPoint("BOTTOMRIGHT", host, "TOPRIGHT", -4, 2)
+        profBar:SetFrameLevel(host:GetFrameLevel() + 25)
     end
     profBar:Show()
 
-    if ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm and not profBar._hooked then
-        profBar._hooked = true
+    if ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm and not profBar._hookedModern then
+        profBar._hookedModern = true
         hooksecurefunc(ProfessionsFrame.CraftingPage.SchematicForm, "Init", function(_, recipeInfo)
             if recipeInfo and recipeInfo.recipeID then
                 updateProfBar(recipeInfo.recipeID)
             end
         end)
     end
-    updateProfBar(nil)
+    if TradeSkillFrame_SetSelection and not profBar._hookedClassic then
+        profBar._hookedClassic = true
+        hooksecurefunc("TradeSkillFrame_SetSelection", function(idx)
+            if idx then
+                updateProfBarFromEval(CraftProfit.EvaluateClassicTradeSkill(idx, lastProfName))
+            end
+        end)
+    end
+
+    refreshProfScanCount()
+    if GetTradeSkillSelectionIndex and TradeSkillFrame and TradeSkillFrame:IsShown() then
+        local okIdx, sel = pcall(GetTradeSkillSelectionIndex)
+        if okIdx and sel and sel > 0 then
+            updateProfBarFromEval(CraftProfit.EvaluateClassicTradeSkill(sel, lastProfName))
+        else
+            updateProfBar(nil)
+        end
+    else
+        updateProfBar(nil)
+    end
 end
 
 local cpFrame = CreateFrame("Frame")
 cpFrame:RegisterEvent("ADDON_LOADED")
 cpFrame:RegisterEvent("TRADE_SKILL_SHOW")
+pcall(cpFrame.RegisterEvent, cpFrame, "TRADE_SKILL_DATA_SOURCE_CHANGED")
 cpFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and (arg1 == "Blizzard_Professions" or arg1 == "Blizzard_TradeSkillUI") then
         C_Timer.After(0.2, ensureProfBar)
-    elseif event == "TRADE_SKILL_SHOW" then
+    elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then
         C_Timer.After(0.15, ensureProfBar)
     end
 end)

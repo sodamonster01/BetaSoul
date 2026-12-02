@@ -8,6 +8,8 @@ local makeButton = UI.MakeButton
 local state = UI.State
 
 local showIgnoredSell = false
+local sellSubMode = "BAGS"          -- BAGS | CASHOUT
+local cashOutMinPct = 8             -- 5 | 8 | 15 | 25
 local analyticsLens = "COMMODITIES" -- COMMODITIES | WEAPONS | ARMOR_TYPE | ARMOR_SLOT
 local analyticsSub = "ALL"
 local analyticsSort = "PRICE"       -- PRICE | CAP | QTY
@@ -24,23 +26,34 @@ local function buildSellTab(parent)
     bar:SetPoint("TOPRIGHT", -8, -8)
     styleBox(bar, COLORS.bg, COLORS.border)
 
-    local infoHit = CreateFrame("Frame", nil, bar)
-    infoHit:SetPoint("LEFT", 4, 0)
-    infoHit:SetSize(270, 28)
-    infoHit:EnableMouse(true)
-    local info = infoHit:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info:SetPoint("LEFT", 6, 0)
-    info:SetFont(STANDARD_TEXT_FONT, 10, "")
-    info:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-    info:SetText("SELL TERMINAL  ·  One-click safe listing")
-    UI.AttachTooltip(infoHit, {
-        title = "Future Gains (AH vs NPC Vendor)",
+    local bagsModeBtn = makeButton(bar, "MY BAGS", 64, 22, function()
+        sellSubMode = "BAGS"
+        if p._scroll and p._scroll.SetVerticalScroll then p._scroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    bagsModeBtn:SetPoint("LEFT", 6, 0)
+    bagsModeBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    UI.AttachTooltip(bagsModeBtn, {
+        title = "Current Character Sell Terminal",
+        lines = { "One-click safe listing for sellable items currently in this character's bags." },
+    }, "ANCHOR_BOTTOMRIGHT")
+    p._bagsModeBtn = bagsModeBtn
+
+    local cashModeBtn = makeButton(bar, "CASH OUT", 92, 22, function()
+        sellSubMode = "CASHOUT"
+        if p._scroll and p._scroll.SetVerticalScroll then p._scroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    cashModeBtn:SetPoint("LEFT", bagsModeBtn, "RIGHT", 4, 0)
+    cashModeBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    UI.AttachTooltip(cashModeBtn, {
+        title = "Stash Cash-Out Radar (All Alts)",
         lines = {
-            "Extra gold you will earn by auctioning your sellable bag items instead of vendoring them (after the 5% AH cut).",
-            "Tags on rows: [EXP xN] = expired unsold N times · FLOOR = clamped to safe minimum · VENDOR = NPC pays more than AH · DE = disenchanting pays more!",
+            "Scans every character's bags & banks for items currently spiked ABOVE their normal price.",
+            "Answers: 'What do I own right now that I should go fetch and sell?'",
         },
     }, "ANCHOR_BOTTOMRIGHT")
-    p._info = info
+    p._cashModeBtn = cashModeBtn
 
     local scanBagsBtn = makeButton(bar, "SCAN BAGS", 82, 22, function()
         local items = AM.Core.GetSellableBagItems()
@@ -53,6 +66,7 @@ local function buildSellTab(parent)
         title = "Scan Sellable Bag Items",
         lines = { "Queries live AH prices for every tradeable item currently in your bags." },
     })
+    p._scanBagsBtn = scanBagsBtn
 
     local baitBtn = makeButton(bar, "SKIP BAIT: ON", 88, 22, function()
         AM.settings.skipBait = not AM.settings.skipBait
@@ -123,6 +137,69 @@ local function buildSellTab(parent)
     end
     p._durBtns = durBtns
 
+    -- Cash-Out mode controls (shown only when sellSubMode == "CASHOUT")
+    local cashScanBtn = makeButton(bar, "SCAN STASH", 84, 22, function()
+        if not AM.Ledger or not AM.Ledger.GetAggregatedAssets then return end
+        local list = AM.Ledger.GetAggregatedAssets()
+        local ids = {}
+        for i = 1, math.min(#list, 30) do
+            table.insert(ids, list[i].id)
+        end
+        if #ids > 0 and AM.Scanner and AM.Scanner.ScanItemList then
+            AM.Scanner.ScanItemList(ids)
+        end
+    end)
+    cashScanBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(cashScanBtn, {
+        title = "Scan Top Owned Stash Items",
+        lines = { "Refreshes live AH prices for your top 30 most valuable items across all characters' bags & banks." },
+    })
+    cashScanBtn:Hide()
+    p._cashScanBtn = cashScanBtn
+
+    local cashMinBtn = makeButton(bar, "MIN: +8%", 72, 22, function()
+        if cashOutMinPct == 8 then cashOutMinPct = 15
+        elseif cashOutMinPct == 15 then cashOutMinPct = 25
+        elseif cashOutMinPct == 25 then cashOutMinPct = 5
+        else cashOutMinPct = 8 end
+        UI.Refresh()
+    end)
+    cashMinBtn:SetPoint("RIGHT", cashScanBtn, "LEFT", -4, 0)
+    UI.AttachTooltip(cashMinBtn, {
+        title = "Minimum Price Spike Filter",
+        lines = { "Only shows owned items priced at least this % ABOVE their typical median (cycles +5% / +8% / +15% / +25%)." },
+    })
+    cashMinBtn:Hide()
+    p._cashMinBtn = cashMinBtn
+
+    local infoHit = CreateFrame("Frame", nil, bar)
+    infoHit:SetPoint("LEFT", cashModeBtn, "RIGHT", 8, 0)
+    infoHit:SetPoint("RIGHT", prevD, "LEFT", -6, 0)
+    infoHit:SetHeight(28)
+    infoHit:EnableMouse(true)
+    local info = infoHit:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info:SetPoint("LEFT", 0, 0)
+    info:SetPoint("RIGHT", 0, 0)
+    info:SetJustifyH("LEFT")
+    info:SetWordWrap(false)
+    info:SetFont(STANDARD_TEXT_FONT, 10, "")
+    info:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    info:SetText("SELL TERMINAL")
+    UI.AttachTooltip(infoHit, function()
+        if sellSubMode == "CASHOUT" then
+            GameTooltip:AddLine("Stash Cash-Out (All Alts)", 0.20, 0.83, 0.60)
+            GameTooltip:AddLine("Total estimated gold (after 5% AH cut) sitting in your characters' bags & banks on items currently spiked above normal price.", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("Click any row's Chart button to inspect its price history before fetching it.", 0.58, 0.68, 0.78, true)
+        else
+            GameTooltip:AddLine("Future Gains (AH vs NPC Vendor)", 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("Extra gold you will earn by auctioning your sellable bag items instead of vendoring them (after the 5% AH cut).", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("Tags: [EXP xN] = expired unsold N times · FLOOR = safe min · VENDOR = NPC pays more · DE = disenchant pays more!", 0.58, 0.68, 0.78, true)
+        end
+    end, "ANCHOR_BOTTOMRIGHT")
+    p._infoHit = infoHit
+    p._info = info
+    p._durLeftAnchor = prevD
+
     local sf = CreateFrame("ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
     sf:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -8)
     sf:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -28, 8)
@@ -132,6 +209,13 @@ local function buildSellTab(parent)
     p._scroll = sf
     p._content = content
     p._rows = {}
+    p._cashRows = {}
+
+    local emptyLbl = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    emptyLbl:SetPoint("CENTER", sf, "CENTER", 0, 0)
+    emptyLbl:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    emptyLbl:Hide()
+    p._empty = emptyLbl
 
     return p
 end
@@ -508,7 +592,179 @@ local function onKeeperToggleClick(self)
     end
 end
 
+local function onCashOutChartClick(self)
+    local id = self._itemID
+    if not id then return end
+    if AM.Core and AM.Core.SeedHistoryFromRealmStats then
+        AM.Core.SeedHistoryFromRealmStats(id)
+    end
+    state.selectedKey = id
+    state.marketLens = "SELL"
+    state.activeTab = "MARKET"
+    UI.Refresh()
+end
+
 local function refreshSell(p)
+    local cashOps, cashTotal = {}, 0
+    if AM.Ledger and AM.Ledger.GetCashOutOpportunities then
+        cashOps, cashTotal = AM.Ledger.GetCashOutOpportunities(cashOutMinPct)
+    end
+
+    local isCash = (sellSubMode == "CASHOUT")
+    if p._bagsModeBtn then p._bagsModeBtn:SetActive(not isCash) end
+    if p._cashModeBtn then
+        p._cashModeBtn:SetActive(isCash)
+        p._cashModeBtn._label:SetText(#cashOps > 0 and ("CASH OUT (" .. #cashOps .. ")") or "CASH OUT")
+        if #cashOps > 0 and not isCash then
+            p._cashModeBtn:SetBackdropBorderColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 0.9)
+            p._cashModeBtn._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+        end
+    end
+
+    if p._scanBagsBtn then p._scanBagsBtn:SetShown(not isCash) end
+    if p._baitBtn then p._baitBtn:SetShown(not isCash) end
+    if p._floorBtn then p._floorBtn:SetShown(not isCash) end
+    if p._hidBtn then p._hidBtn:SetShown(not isCash) end
+    if p._durBtns then
+        for _, b in pairs(p._durBtns) do b:SetShown(not isCash) end
+    end
+    if p._cashScanBtn then p._cashScanBtn:SetShown(isCash) end
+    if p._cashMinBtn then
+        p._cashMinBtn:SetShown(isCash)
+        p._cashMinBtn._label:SetText("MIN: +" .. tostring(cashOutMinPct) .. "%")
+    end
+
+    if p._infoHit then
+        p._infoHit:ClearAllPoints()
+        p._infoHit:SetPoint("LEFT", p._cashModeBtn, "RIGHT", 8, 0)
+        if isCash and p._cashMinBtn then
+            p._infoHit:SetPoint("RIGHT", p._cashMinBtn, "LEFT", -8, 0)
+        elseif p._durLeftAnchor then
+            p._infoHit:SetPoint("RIGHT", p._durLeftAnchor, "LEFT", -6, 0)
+        end
+    end
+
+    local rowW = math.max(660, (p._scroll:GetWidth() or 760) - 6)
+    p._content:SetWidth(rowW)
+
+    if isCash then
+        for _, r in ipairs(p._rows) do r:Hide() end
+        if p._cashRows then
+            for _, r in ipairs(p._cashRows) do r:Hide() end
+        end
+
+        if #cashOps == 0 then
+            if p._info then
+                p._info:SetText("STASH CASH-OUT: |cff64748bNo items spiked >= +" .. tostring(cashOutMinPct) .. "% across your alts right now|r")
+            end
+            if p._empty then
+                p._empty:SetText("Nothing across your characters' bags & banks is spiked >= +" .. tostring(cashOutMinPct) .. "% above typical right now.\nRun FULL AH / SCAN STASH after market moves, or click MIN to lower the threshold.")
+                p._empty:Show()
+            end
+            p._content:SetHeight(1)
+            return
+        end
+
+        if p._empty then p._empty:Hide() end
+        if p._info then
+            p._info:SetText(string.format("STASH CASH-OUT: |cff34d399+%s|r net across all alts  |cff64748b(%d spiked item%s >= +%d%%)|r",
+                AM.Core.FormatGold(cashTotal, true), #cashOps, #cashOps == 1 and "" or "s", cashOutMinPct))
+        end
+
+        for i, co in ipairs(cashOps) do
+            local r = p._cashRows[i]
+            if not r then
+                r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
+                r:SetHeight(40)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(24, 24)
+                r._ico:SetPoint("LEFT", 6, 0)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 8, -2)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -310, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetFont(STANDARD_TEXT_FONT, 11, "")
+                r._where = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._where:SetPoint("BOTTOMLEFT", r._ico, "BOTTOMRIGHT", 8, 2)
+                r._where:SetPoint("RIGHT", r, "RIGHT", -310, 0)
+                r._where:SetJustifyH("LEFT")
+                r._where:SetWordWrap(false)
+                r._where:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._where:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+                r._price = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._price:SetPoint("RIGHT", r, "RIGHT", -204, 0)
+                r._price:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._spike = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._spike:SetPoint("RIGHT", r, "RIGHT", -142, 0)
+                r._spike:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r._net = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._net:SetPoint("RIGHT", r, "RIGHT", -68, 0)
+                r._net:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
+                r._chartBtn = makeButton(r, "Chart", 54, 22, onCashOutChartClick)
+                r._chartBtn:SetPoint("RIGHT", -6, 0)
+                UI.AttachTooltip(r._chartBtn, {
+                    title = "Inspect Price Chart",
+                    lines = { "Opens this item in the MARKET tab (Sell Lens) so you can inspect the spike before fetching it." },
+                })
+                r:EnableMouse(true)
+                r:SetScript("OnEnter", function(self)
+                    local d = self._cashData
+                    if not d then return end
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    if d.id and GameTooltip.SetItemByID then
+                        GameTooltip:SetItemByID(d.id)
+                        GameTooltip:AddLine(" ")
+                    else
+                        GameTooltip:AddLine(tostring(d.name), 0.20, 0.83, 0.60)
+                    end
+                    GameTooltip:AddLine("Stash Cash-Out Breakdown:", 0.20, 0.83, 0.60)
+                    GameTooltip:AddDoubleLine("Where to Fetch:", d.whereText or "", 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+                    GameTooltip:AddDoubleLine("Live AH vs Typical:", string.format("%s vs %s (+%.0f%%)",
+                        AM.Core.FormatGold(d.curMin, true), AM.Core.FormatGold(d.median, true), d.deltaPct or 0),
+                        0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+                    GameTooltip:AddDoubleLine("Est. Net Cash-Out (after 5%):", "+" .. AM.Core.FormatGold(d.netTotal, true),
+                        0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+                    if d.bonusTotal and d.bonusTotal > 0 then
+                        GameTooltip:AddDoubleLine("Extra Profit vs Selling at Typical:", "+" .. AM.Core.FormatGold(d.bonusTotal, true),
+                            0.75, 0.82, 0.90, 1.00, 0.84, 0.00)
+                    end
+                    GameTooltip:Show()
+                end)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                p._cashRows[i] = r
+            end
+
+            r:SetWidth(rowW)
+            local borderCol = (co.deltaPct and co.deltaPct >= 25) and COLORS.emerald or COLORS.cyan
+            styleBox(r, COLORS.bg, borderCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 43)
+            r._cashData = co
+            r._ico:SetTexture(co.icon)
+            local inBagsTag = (co.onCurrentBags and co.onCurrentBags > 0) and "  |cff34d399[IN BAGS]|r" or ""
+            local frontStr = (co.frontTag == "SURGE" or co.frontTag == "DRAIN") and ("  |cfff59e0b[" .. co.frontTag .. "]|r") or ""
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(string.format("%s  |cff64748bx%s|r%s%s", co.name, AM.Core.FormatQty(co.totalQty), inBagsTag, frontStr))
+            r._where:SetText("Fetch: " .. (co.whereText or ""))
+            r._price:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._price:SetText(AM.Core.FormatGold(co.curMin, true) .. " vs " .. AM.Core.FormatGold(co.median, true))
+            r._spike:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+            r._spike:SetText(string.format("^ +%.0f%%", co.deltaPct or 0))
+            r._net:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+            r._net:SetText("+" .. AM.Core.FormatGold(co.netTotal, true))
+            r._chartBtn._itemID = co.id
+            r:Show()
+        end
+        p._content:SetHeight(math.max(1, #cashOps * 43))
+        return
+    end
+
+    if p._cashRows then
+        for _, r in ipairs(p._cashRows) do r:Hide() end
+    end
+    if p._empty then p._empty:Hide() end
+
     local dur = AM.settings.sellDuration or 2
     local skipBait = AM.settings.skipBait and true or false
     local minFloorPct = AM.settings.minFloorPct or 0
@@ -534,11 +790,8 @@ local function refreshSell(p)
     p._hidBtn:SetActive(showIgnoredSell)
     if AM.Logistics and AM.Logistics.GetBagFutureGains and p._info then
         local g = AM.Logistics.GetBagFutureGains()
-        p._info:SetText("FUTURE GAINS: |cff34d399+" .. AM.Core.FormatGold(g.total, true) .. "|r  |cff64748b(AH " .. AM.Core.FormatGold(g.ahTotal, true) .. " · NPC " .. AM.Core.FormatGold(g.vendorTotal, true) .. ")|r")
+        p._info:SetText("GAINS: |cff34d399+" .. AM.Core.FormatGold(g.total, true) .. "|r |cff64748b(AH " .. AM.Core.FormatGold(g.ahTotal, true) .. " · NPC " .. AM.Core.FormatGold(g.vendorTotal, true) .. ")|r")
     end
-
-    local rowW = math.max(660, (p._scroll:GetWidth() or 760) - 6)
-    p._content:SetWidth(rowW)
 
     -- Pre-evaluate and sort: highest % above median at top -> CAL -> depressed -> VENDOR FLOOR -> hidden
     local evalRows = {}

@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.5.0"
+AM.VERSION = "2.6.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -318,6 +318,7 @@ function Core.InitDB()
     if type(r.wealthHistory) ~= "table" then r.wealthHistory = {} end
     if type(r.characters) ~= "table" then r.characters = {} end
     if type(r.deLedger) ~= "table" then r.deLedger = {} end
+    if type(r.knownCrafts) ~= "table" then r.knownCrafts = {} end
 
     AM.db = db
     AM.region = r
@@ -1007,6 +1008,11 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         if AM.NodeMap and AM.NodeMap.TogglePreview then
             AM.NodeMap.TogglePreview()
         end
+    elseif cmd == "forget" then
+        if AM.Ledger and AM.Ledger.ForgetCharacter then
+            local _, info = AM.Ledger.ForgetCharacter(rest)
+            print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(info))
+        end
     elseif cmd == "help" then
         print("|cff38bdf8[Azeroth Meteorology]|r Commands:")
         print("  /am — toggle market observatory window")
@@ -1015,6 +1021,7 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         print("  /am farm — start or stop & save a Farm G/hr session")
         print("  /am nodetest — preview Mining/Herb pins on World Map (M)")
         print("  /am bankalt <Name> — set bank alt for Mail Dumper")
+        print("  /am forget <Name> — remove a deleted alt from Assets/Gear")
         print("  /am minimap — toggle minimap ring button")
         print("  /am bagvals — toggle compact stack values on bag/bank icons")
         print("  /am tooltips — toggle hover market tooltips")

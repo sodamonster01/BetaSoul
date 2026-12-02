@@ -875,6 +875,213 @@ function Ledger.GetAggregatedAssets()
     return list, grandTotal
 end
 
+-- Cross-alt ownership lookup for item tooltips & crafting profit (bags + bank + active AH orders)
+function Ledger.GetOwnedSummary(itemID)
+    if not AM.region or not itemID or itemID <= 0 then return nil end
+    local byChar = {}
+    local total = 0
+    local ahTotal = 0
+
+    if type(AM.region.assets) == "table" then
+        for charName, data in pairs(AM.region.assets) do
+            if type(data) == "table" then
+                local bq = (type(data.bags) == "table" and tonumber(data.bags[itemID])) or 0
+                local kq = (type(data.bank) == "table" and tonumber(data.bank[itemID])) or 0
+                local sum = bq + kq
+                if sum > 0 then
+                    byChar[charName] = { total = sum, bags = bq, bank = kq }
+                    total = total + sum
+                end
+            end
+        end
+    end
+
+    if type(AM.region.ownedOrders) == "table" then
+        for _, list in pairs(AM.region.ownedOrders) do
+            if type(list) == "table" then
+                for _, o in ipairs(list) do
+                    if type(o) == "table" and o.itemID == itemID then
+                        local q = math.max(1, tonumber(o.qty) or 1)
+                        ahTotal = ahTotal + q
+                        total = total + q
+                    end
+                end
+            end
+        end
+    end
+
+    if total <= 0 then return nil end
+
+    local rows = {}
+    for cn, info in pairs(byChar) do
+        table.insert(rows, { name = cn, total = info.total, bags = info.bags, bank = info.bank })
+    end
+    table.sort(rows, function(a, b)
+        if a.total ~= b.total then return a.total > b.total end
+        return a.name < b.name
+    end)
+
+    local parts = {}
+    for _, r in ipairs(rows) do
+        local locTag = ""
+        if r.bank > 0 and r.bags > 0 then
+            locTag = ""
+        elseif r.bank > 0 then
+            locTag = " bank"
+        end
+        table.insert(parts, string.format("%s:%s%s", r.name, AM.Core.FormatQty(r.total), locTag))
+    end
+    if ahTotal > 0 then
+        table.insert(parts, "AH:" .. AM.Core.FormatQty(ahTotal))
+    end
+
+    return {
+        total = total,
+        ahTotal = ahTotal,
+        byChar = byChar,
+        parts = parts,
+        text = table.concat(parts, " · "),
+    }
+end
+
+-- Stash Cash-Out Finder: scans ALL alts' bags & banks for items spiked above typical price right now
+function Ledger.GetCashOutOpportunities(minDeltaPct)
+    if not AM.region or not AM.Stats or not AM.Stats.GetItemMarketSummary then return {}, 0 end
+    local minPct = tonumber(minDeltaPct) or 8
+    local ignored = (AM.settings and AM.settings.ignoredSell) or {}
+    local isUtil = AM.Logistics and AM.Logistics.IsProtectedUtilityItem
+    local curChar = Ledger.GetCharKey()
+
+    local byItem = {}
+    if type(AM.region.assets) == "table" then
+        for charName, data in pairs(AM.region.assets) do
+            if type(data) == "table" then
+                local function addLoc(tbl, locKey)
+                    if type(tbl) ~= "table" then return end
+                    for itemID, qty in pairs(tbl) do
+                        if qty and qty > 0 and (not ignored[itemID]) and (not (isUtil and isUtil(itemID))) then
+                            local rec = byItem[itemID]
+                            if not rec then
+                                rec = { id = itemID, totalQty = 0, locs = {}, onCurrentBags = 0 }
+                                byItem[itemID] = rec
+                            end
+                            rec.totalQty = rec.totalQty + qty
+                            if charName == curChar and locKey == "bags" then
+                                rec.onCurrentBags = rec.onCurrentBags + qty
+                            end
+                            local cEntry = rec.locs[charName]
+                            if not cEntry then
+                                cEntry = { bags = 0, bank = 0 }
+                                rec.locs[charName] = cEntry
+                            end
+                            cEntry[locKey] = cEntry[locKey] + qty
+                        end
+                    end
+                end
+                addLoc(data.bags, "bags")
+                addLoc(data.bank, "bank")
+            end
+        end
+    end
+
+    local out = {}
+    local totalEstNet = 0
+    for itemID, rec in pairs(byItem) do
+        local sum = AM.Stats.GetItemMarketSummary(itemID)
+        if sum and sum.min and sum.min > 0 and sum.median and sum.median > 0
+            and (sum.samples or 0) >= 2 and sum.deltaPct and sum.deltaPct >= minPct then
+            local name, _, quality, _, _, _, _, _, _, icon, sellPrice = AM.Core.GetItemInfo(itemID)
+            quality = quality or 1
+            sellPrice = sellPrice or 0
+            local netUnit = math.floor(sum.min * 0.95)
+            local estDep = math.floor(sellPrice * 0.15)
+            if quality >= 1 and (netUnit - estDep) > sellPrice then
+                local netTotal = netUnit * rec.totalQty
+                local bonusTotal = math.max(0, math.floor((sum.min - sum.median) * 0.95) * rec.totalQty)
+                totalEstNet = totalEstNet + netTotal
+
+                local locParts = {}
+                local locList = {}
+                for cn, ce in pairs(rec.locs) do
+                    local cTot = (ce.bags or 0) + (ce.bank or 0)
+                    table.insert(locList, { name = cn, total = cTot, bags = ce.bags or 0, bank = ce.bank or 0 })
+                end
+                table.sort(locList, function(a, b)
+                    if a.total ~= b.total then return a.total > b.total end
+                    return a.name < b.name
+                end)
+                for _, l in ipairs(locList) do
+                    local where = (l.bank > 0 and l.bags > 0) and "bag+bank"
+                        or (l.bank > 0 and "bank" or "bag")
+                    table.insert(locParts, string.format("%s:%s (%s)", l.name, AM.Core.FormatQty(l.total), where))
+                end
+
+                table.insert(out, {
+                    id = itemID,
+                    name = name or ("Item #" .. tostring(itemID)),
+                    icon = icon or AM.Core.GetItemIcon(itemID),
+                    quality = quality,
+                    totalQty = rec.totalQty,
+                    onCurrentBags = rec.onCurrentBags,
+                    curMin = sum.min,
+                    median = sum.median,
+                    deltaPct = sum.deltaPct,
+                    samples = sum.samples or 0,
+                    netUnit = netUnit,
+                    netTotal = netTotal,
+                    bonusTotal = bonusTotal,
+                    frontTag = sum.frontTag,
+                    whereText = table.concat(locParts, " · "),
+                })
+            end
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.netTotal ~= b.netTotal then return a.netTotal > b.netTotal end
+        return (a.deltaPct or 0) > (b.deltaPct or 0)
+    end)
+    return out, totalEstNet
+end
+
+-- Remove a deleted/retired alt from SavedVariables cleanly (/am forget <name>)
+function Ledger.ForgetCharacter(targetName)
+    if not AM.region or type(targetName) ~= "string" then return false, "Specify a character name." end
+    local want = targetName:match("^%s*(.-)%s*$")
+    if not want or want == "" then return false, "Usage: /am forget <CharacterName>" end
+    local lowWant = want:lower()
+    local curLow = Ledger.GetCharKey():lower()
+    if lowWant == curLow then
+        return false, "Cannot forget the character you are currently logged into."
+    end
+
+    local removedAny = false
+    local matchedName = want
+    local tables = { AM.region.assets, AM.region.wallets, AM.region.ownedOrders, AM.region.characters }
+    for _, tbl in ipairs(tables) do
+        if type(tbl) == "table" then
+            local toDel = {}
+            for k in pairs(tbl) do
+                if type(k) == "string" and k:lower() == lowWant then
+                    table.insert(toDel, k)
+                    matchedName = k
+                end
+            end
+            for _, k in ipairs(toDel) do
+                tbl[k] = nil
+                removedAny = true
+            end
+        end
+    end
+
+    if not removedAny then
+        return false, "No saved data found for '" .. want .. "' on this realm/faction."
+    end
+    AM.Notify("ASSETS_UPDATED")
+    AM.Notify("ORDERS_UPDATED")
+    return true, "Removed saved bags, bank, wallet, orders, and gear snapshot for " .. matchedName .. "."
+end
+
 -- =========================================================================
 -- 3. ACTIVE ORDERS MONITOR (Owned Auctions across Characters)
 -- =========================================================================
