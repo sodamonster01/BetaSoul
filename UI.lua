@@ -552,18 +552,18 @@ local function ensureAHDock()
         return
     end
 
-    ahDockBtn = makeButton(ah, "AM", 36, 22, function() UI.Toggle() end)
+    ahDockBtn = makeButton(ah, "AM", 34, 20, function() UI.Toggle() end)
     ahDockBtn:SetBackdropColor(0.06, 0.11, 0.17, 0.98)
     ahDockBtn:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.95)
     ahDockBtn._label:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
-    ahDockBtn._label:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
+    ahDockBtn._label:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
     ahDockBtn:SetFrameLevel(ah:GetFrameLevel() + 50)
 
     local dp = AM.settings and AM.settings.dockPos
     if dp and dp.x and dp.y then
         ahDockBtn:SetPoint("TOPRIGHT", ah, "TOPRIGHT", dp.x, dp.y)
     else
-        ahDockBtn:SetPoint("TOPRIGHT", ah, "TOPRIGHT", -14, -28)
+        ahDockBtn:SetPoint("TOPRIGHT", ah, "TOPRIGHT", -32, -3)
     end
 
     ahDockBtn:SetMovable(true)
@@ -618,13 +618,39 @@ end
 local function ensureMinimapButton()
     if not Minimap then return end
     if not minimapBtn then
-        local b = CreateFrame("Button", "AzerothMeteorologyMinimapBtn", Minimap, "BackdropTemplate")
-        b:SetSize(28, 28)
+        local b = CreateFrame("Button", "AzerothMeteorologyMinimapBtn", Minimap)
+        b:SetSize(30, 30)
         b:SetFrameStrata("MEDIUM")
         b:SetFrameLevel(8)
         b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         b:RegisterForDrag("LeftButton")
-        styleBox(b, { 0.05, 0.09, 0.14, 0.96 }, COLORS.cyan)
+
+        local ringTex = b:CreateTexture(nil, "BACKGROUND")
+        ringTex:SetSize(30, 30)
+        ringTex:SetPoint("CENTER", 0, 0)
+        ringTex:SetTexture("Interface\\Buttons\\WHITE8X8")
+        ringTex:SetVertexColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.95)
+        if b.CreateMaskTexture then
+            local ringMask = b:CreateMaskTexture()
+            ringMask:SetAllPoints(ringTex)
+            ringMask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            ringTex:AddMaskTexture(ringMask)
+        end
+        b._ring = ringTex
+
+        local bgTex = b:CreateTexture(nil, "BORDER")
+        bgTex:SetSize(26, 26)
+        bgTex:SetPoint("CENTER", 0, 0)
+        bgTex:SetTexture("Interface\\Buttons\\WHITE8X8")
+        bgTex:SetVertexColor(0.05, 0.09, 0.14, 0.96)
+        if b.CreateMaskTexture then
+            local bgMask = b:CreateMaskTexture()
+            bgMask:SetAllPoints(bgTex)
+            bgMask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            bgTex:AddMaskTexture(bgMask)
+        end
+
+        b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
 
         local lbl = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         lbl:SetPoint("CENTER", 0, 0)
@@ -659,7 +685,7 @@ local function ensureMinimapButton()
         end)
 
         b:SetScript("OnEnter", function(self)
-            self:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+            if self._ring then self._ring:SetVertexColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1) end
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
             GameTooltip:AddLine("Azeroth Meteorology", 0.22, 0.74, 0.97)
             if AM.Logistics and AM.Logistics.GetBagFutureGains then
@@ -678,7 +704,7 @@ local function ensureMinimapButton()
             GameTooltip:Show()
         end)
         b:SetScript("OnLeave", function(self)
-            self:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+            if self._ring then self._ring:SetVertexColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 0.95) end
             GameTooltip:Hide()
         end)
         minimapBtn = b

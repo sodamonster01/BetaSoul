@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.6.0"
+AM.VERSION = "2.6.1"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -1095,6 +1095,7 @@ function Core.GetSellableBagItems()
                                 group = subType or "Item",
                                 sellPrice = sellPrice or 0,
                                 isCommodity = isCommodity,
+                                maxStack = math.max(1, tonumber(maxStack) or 1),
                                 totalQty = qty,
                                 bag = bag,
                                 slot = slot,
@@ -1118,8 +1119,8 @@ function Core.GetSellableBagItems()
     return list
 end
 
--- Hardware-event-safe one-click listing at target unitPrice
-function Core.PostBagItem(item, unitPrice, duration)
+-- Hardware-event-safe one-click listing at target unitPrice (optional overrideQty posts a partial/single stack)
+function Core.PostBagItem(item, unitPrice, duration, overrideQty)
     if not item or not unitPrice or unitPrice <= 0 then
         return false, "No valid market price yet — scan first."
     end
@@ -1142,9 +1143,11 @@ function Core.PostBagItem(item, unitPrice, duration)
 
     duration = duration or (AM.settings and AM.settings.sellDuration) or 2
     local ok, res
+    local postedQty = 1
     if item.isCommodity then
-        local qty = math.max(1, item.totalQty or item.slotQty or 1)
-        ok, res = pcall(C_AuctionHouse.PostCommodity, loc, duration, qty, unitPrice)
+        local maxAvail = math.max(1, item.totalQty or item.slotQty or 1)
+        postedQty = overrideQty and math.max(1, math.min(maxAvail, math.floor(overrideQty))) or maxAvail
+        ok, res = pcall(C_AuctionHouse.PostCommodity, loc, duration, postedQty, unitPrice)
     else
         ok, res = pcall(C_AuctionHouse.PostItem, loc, duration, 1, nil, unitPrice)
     end
@@ -1158,7 +1161,7 @@ function Core.PostBagItem(item, unitPrice, duration)
         end
         AM.Notify("SELL_REFRESH")
     end)
-    return true, string.format("Listed %s x%d @ %s", item.name, item.isCommodity and item.totalQty or 1, Core.FormatGold(unitPrice))
+    return true, string.format("Listed %s x%d @ %s", item.name, postedQty, Core.FormatGold(unitPrice))
 end
 
 function Core.ToggleIgnoreSell(itemID)

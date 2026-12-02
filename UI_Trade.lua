@@ -560,6 +560,19 @@ local function onSellListClick(self)
     print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
 end
 
+local function onSellListStackClick(self)
+    local item = self._item
+    local ev = self._ev
+    if not item or not ev then return end
+    if not ev.listPrice then
+        AM.Scanner.ScanSingle(item.id)
+        return
+    end
+    local stackQty = math.max(1, math.min(item.totalQty or 1, item.maxStack or 1))
+    local _, msg = AM.Core.PostBagItem(item, ev.listPrice, self._dur or 2, stackQty)
+    print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+end
+
 local function onOrderCancelClick(self)
     if self._auctionID then
         AM.Ledger.CancelOrder(self._auctionID)
@@ -833,19 +846,21 @@ local function refreshSell(p)
             r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r._name:SetPoint("LEFT", r._ico, "RIGHT", 8, 0)
             r._name:SetJustifyH("LEFT")
+            r._name:SetWordWrap(false)
             r._name:SetFont(STANDARD_TEXT_FONT, 11, "")
             r._qty = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r._qty:SetPoint("RIGHT", r, "RIGHT", -352, 0)
+            r._qty:SetPoint("RIGHT", r, "RIGHT", -398, 0)
             r._qty:SetFont(STANDARD_TEXT_FONT, 10, "")
             r._qty:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._name:SetPoint("RIGHT", r._qty, "LEFT", -8, 0)
             r._price = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r._price:SetPoint("RIGHT", r, "RIGHT", -246, 0)
+            r._price:SetPoint("RIGHT", r, "RIGHT", -312, 0)
             r._price:SetFont(STANDARD_TEXT_FONT, 11, "")
             r._trend = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r._trend:SetPoint("RIGHT", r, "RIGHT", -156, 0)
+            r._trend:SetPoint("RIGHT", r, "RIGHT", -232, 0)
             r._trend:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
             r._guard = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r._guard:SetPoint("RIGHT", r, "RIGHT", -96, 0)
+            r._guard:SetPoint("RIGHT", r, "RIGHT", -180, 0)
             r._guard:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
             r._ignBtn = makeButton(r, "×", 20, 22, onSellIgnClick)
             r._ignBtn:SetPoint("RIGHT", -6, 0)
@@ -856,11 +871,13 @@ local function refreshSell(p)
                     and "Restores this item to your Sell tab and removes it from Keepers."
                     or "Hides this item from Sell and locks it in KEEPERS so you never list it by mistake.", 0.85, 0.90, 0.95, true)
             end)
-            r._listBtn = makeButton(r, "List", 62, 22, onSellListClick)
+            r._listBtn = makeButton(r, "List All", 56, 22, onSellListClick)
             r._listBtn:SetPoint("RIGHT", r._ignBtn, "LEFT", -4, 0)
+            r._listBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
             UI.AttachTooltip(r._listBtn, function(self)
                 local ev = self._ev
-                if not ev then return end
+                local item = self._item
+                if not ev or not item then return end
                 if not ev.listPrice then
                     GameTooltip:AddLine("Scan Item Price", 0.22, 0.74, 0.97)
                     GameTooltip:AddLine("No AH price cached yet. Click at the AH to scan it before listing.", 0.85, 0.90, 0.95, true)
@@ -872,14 +889,27 @@ local function refreshSell(p)
                     GameTooltip:AddLine("After the 5% AH cut and deposit fee, selling to an NPC vendor nets more gold than listing on the AH.", 0.85, 0.90, 0.95, true)
                 elseif ev.belowFloor then
                     GameTooltip:AddLine("Protected by Floor Guard (FLOOR)", 0.96, 0.62, 0.04)
-                    GameTooltip:AddLine("Current AH is crashed below your Floor %. Listing at your safe floor price instead of dumping.", 0.85, 0.90, 0.95, true)
+                    GameTooltip:AddLine("Current AH is crashed below your Floor %. Listing all x" .. tostring(item.totalQty or 1) .. " at your safe floor price instead of dumping.", 0.85, 0.90, 0.95, true)
                 elseif ev.isBait then
                     GameTooltip:AddLine("Bait Listing Skipped (BAIT)", 0.96, 0.62, 0.04)
                     GameTooltip:AddLine("Ignored a cheap trap auction and priced safely against the real market wall.", 0.85, 0.90, 0.95, true)
                 else
-                    GameTooltip:AddLine("One-Click List on AH", 0.20, 0.83, 0.60)
-                    GameTooltip:AddLine("Posts this stack at " .. AM.Core.FormatGold(ev.listPrice) .. " each for your chosen duration.", 0.85, 0.90, 0.95, true)
+                    GameTooltip:AddLine("List All on AH (x" .. tostring(item.totalQty or 1) .. ")", 0.20, 0.83, 0.60)
+                    GameTooltip:AddLine("Posts all x" .. tostring(item.totalQty or 1) .. " in your bags at " .. AM.Core.FormatGold(ev.listPrice) .. " each for your chosen duration.", 0.85, 0.90, 0.95, true)
                 end
+            end)
+            r._stackBtn = makeButton(r, "List Stack", 84, 22, onSellListStackClick)
+            r._stackBtn:SetPoint("RIGHT", r._listBtn, "LEFT", -4, 0)
+            r._stackBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+            UI.AttachTooltip(r._stackBtn, function(self)
+                local ev = self._ev
+                local item = self._item
+                if not ev or not item or not ev.listPrice then return end
+                local ms = item.maxStack or 1
+                local qty = math.max(1, math.min(item.totalQty or 1, ms))
+                GameTooltip:AddLine("List 1 Stack on AH (x" .. tostring(qty) .. ")", 0.22, 0.74, 0.97)
+                GameTooltip:AddLine(string.format("Posts %d %s (stack size x%d) at %s each — keeping the rest in your bags.",
+                    qty, item.name or "item", ms, AM.Core.FormatGold(ev.listPrice)), 0.85, 0.90, 0.95, true)
             end)
             r:EnableMouse(true)
             r:SetScript("OnEnter", UI.ShowItemTooltip)
@@ -911,10 +941,12 @@ local function refreshSell(p)
         r._trend:SetTextColor(ev.trendColor[1], ev.trendColor[2], ev.trendColor[3], 1)
         r._trend:SetText(ev.trendIcon .. " " .. ev.trendText)
 
+        local canList = ev.listPrice ~= nil
+        local listActive = false
         if ev.shouldDE then
             r._guard:SetTextColor(0.85, 0.27, 0.94, 1)
             r._guard:SetText("DE")
-            r._listBtn._label:SetText(ev.listPrice and "List" or "Scan")
+            r._listBtn._label:SetText(canList and "List All" or "Scan")
             r._listBtn:SetActive(false)
         elseif ev.vendorFloor then
             r._guard:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
@@ -924,17 +956,32 @@ local function refreshSell(p)
         elseif ev.belowFloor then
             r._guard:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
             r._guard:SetText("FLOOR")
-            r._listBtn._label:SetText("List")
+            r._listBtn._label:SetText("List All")
             r._listBtn:SetActive(true)
+            listActive = true
         elseif ev.isBait then
             r._guard:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
             r._guard:SetText("BAIT")
-            r._listBtn._label:SetText("List")
+            r._listBtn._label:SetText("List All")
             r._listBtn:SetActive(true)
+            listActive = true
         else
             r._guard:SetText("")
-            r._listBtn._label:SetText(ev.listPrice and "List" or "Scan")
-            r._listBtn:SetActive(ev.listPrice ~= nil)
+            r._listBtn._label:SetText(canList and "List All" or "Scan")
+            r._listBtn:SetActive(canList)
+            listActive = canList
+        end
+
+        local ms = item.maxStack or 1
+        if item.isCommodity and ms > 1 and canList then
+            r._stackBtn._label:SetText("List Stack x" .. ms)
+            r._stackBtn:SetActive(listActive and (item.totalQty or 0) > ms)
+            r._stackBtn._item = item
+            r._stackBtn._ev = ev
+            r._stackBtn._dur = dur
+            r._stackBtn:Show()
+        else
+            r._stackBtn:Hide()
         end
 
         r._ignBtn._label:SetText(isIgn and "+" or "×")
