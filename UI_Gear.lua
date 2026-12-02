@@ -133,6 +133,10 @@ local function buildGearTab(parent)
         UI.Refresh()
     end)
     qualBtn:SetPoint("LEFT", 6, 0)
+    UI.AttachTooltip(qualBtn, {
+        title = "Minimum Gear Quality",
+        lines = { "BLUE+ shows Rare & Epic upgrades only. Click to include GREEN+ (Uncommon) gear." },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._qualBtn = qualBtn
 
     local statOrder = { "ANY", "STR", "AGI", "INT", "SPI", "STA" }
@@ -143,6 +147,10 @@ local function buildGearTab(parent)
         UI.Refresh()
     end)
     statBtn:SetPoint("LEFT", qualBtn, "RIGHT", 4, 0)
+    UI.AttachTooltip(statBtn, {
+        title = "Stat Focus Filter",
+        lines = { "Filter upgrades to prioritize a specific stat: ANY, Strength, Agility, Intellect, Spirit, or Stamina." },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._statBtn = statBtn
 
     local budgetOrder = { 0, 5000, 20000, 100000, 500000 }
@@ -153,6 +161,10 @@ local function buildGearTab(parent)
         UI.Refresh()
     end)
     maxBtn:SetPoint("LEFT", statBtn, "RIGHT", 4, 0)
+    UI.AttachTooltip(maxBtn, {
+        title = "Maximum Gold Budget",
+        lines = { "Hides AH upgrades priced above your chosen cap (ANY -> 50s -> 2g -> 10g -> 50g)." },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._maxBtn = maxBtn
 
     local sortOrder = { "VALUE", "CHEAP", "ILVL" }
@@ -163,6 +175,14 @@ local function buildGearTab(parent)
         UI.Refresh()
     end)
     sortBtn:SetPoint("LEFT", maxBtn, "RIGHT", 4, 0)
+    UI.AttachTooltip(sortBtn, {
+        title = "Upgrade Ranking Mode",
+        lines = {
+            "VALUE = Best item-level & stat upgrade per gold spent.",
+            "CHEAP = Lowest gold price first.",
+            "ILVL = Highest item level first, ignoring price.",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._sortBtn = sortBtn
 
     local refBtn = makeButton(bar, "Refresh", 68, 22, function()
@@ -170,6 +190,10 @@ local function buildGearTab(parent)
         UI.Refresh()
     end)
     refBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(refBtn, {
+        title = "Refresh Gear Results",
+        lines = { "Lights up as 'New Data' once WoW finishes downloading item stats from the server. Click to redraw." },
+    })
     p._refBtn = refBtn
 
     local banner = CreateFrame("Frame", nil, p, "BackdropTemplate")
@@ -244,6 +268,11 @@ local function onGearAlertClick(self)
 end
 
 local function onGearFindClick(self)
+    if AM.Core and AM.Core.OpenItemToBuy and self._itemID then
+        local ok, msg = AM.Core.OpenItemToBuy(self._itemID, self._itemName)
+        if not ok and msg then print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg)) end
+        return
+    end
     if not self._itemName then return end
     local ok, msg = AM.Core.SearchAHItem(self._itemName)
     if not ok then print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg)) end
@@ -436,8 +465,16 @@ local function refreshGear(p)
             r._price:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
             r._alert = makeButton(r, "+Alert", 46, 22, onGearAlertClick)
             r._alert:SetPoint("RIGHT", -56, 0)
+            UI.AttachTooltip(r._alert, {
+                title = "Watch & Set Price Alert",
+                lines = { "Adds this upgrade to your Watchlist and opens the price-alert popup so AM pings you when it drops." },
+            })
             r._find = makeButton(r, "Find", 46, 22, onGearFindClick)
             r._find:SetPoint("RIGHT", -6, 0)
+            UI.AttachTooltip(r._find, {
+                title = "Open in Auction House",
+                lines = { "When the AH is open, jumps straight to this upgrade's Buy screen." },
+            })
             r._divLbl = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
             r._divLbl:SetPoint("LEFT", 8, 0)
             r._divLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
@@ -499,6 +536,7 @@ local function refreshGear(p)
             end
             r._alert._itemID = it.id
             r._find:SetActive(ahOpen)
+            r._find._itemID = it.id
             r._find._itemName = it.name
             yCursor = yCursor + 40
         end

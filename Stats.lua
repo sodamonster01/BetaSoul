@@ -570,18 +570,19 @@ function Stats.EvaluateSell(item, analysis, skipBait, minFloorPct)
         d = ((curPrice - rollingMed) / rollingMed) * 100
     end
     if d ~= nil then
+        local dDisp = (math.abs(d) < 0.5) and 0 or d
         if d >= 8 then
-            trendIcon = "▲"
+            trendIcon = "^"
             trendColor = { 0.20, 0.83, 0.60 }
-            trendText = string.format("+%.0f%%", d)
+            trendText = string.format("+%.0f%%", dDisp)
         elseif d <= -8 then
-            trendIcon = "▼"
+            trendIcon = "v"
             trendColor = { 0.96, 0.36, 0.36 }
-            trendText = string.format("%.0f%%", d)
+            trendText = string.format("%.0f%%", dDisp)
         else
-            trendIcon = "●"
+            trendIcon = "="
             trendColor = { 0.96, 0.62, 0.04 }
-            trendText = string.format("%+.0f%%", d)
+            trendText = string.format("%+.0f%%", dDisp)
         end
     end
 

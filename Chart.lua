@@ -568,7 +568,7 @@ function Chart.Create(parent)
         leg:ClearAllPoints()
         leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
         leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
-        leg:SetText("|cff38bdf8— Cheapest AH|r   |cfff59e0b— Typical|r   |cff64a8cc■ Normal Range|r")
+        leg:SetText("|cff38bdf8— Cheapest AH|r   |cfff59e0b— Typical|r   |cff64a8cc[=] Normal Range|r")
     end
 
     -- Hover crosshair snapping to nearest point (zero CPU when mouse is outside chart; zero GC on stationary point)

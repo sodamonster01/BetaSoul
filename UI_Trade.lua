@@ -24,11 +24,22 @@ local function buildSellTab(parent)
     bar:SetPoint("TOPRIGHT", -8, -8)
     styleBox(bar, COLORS.bg, COLORS.border)
 
-    local info = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info:SetPoint("LEFT", 10, 0)
+    local infoHit = CreateFrame("Frame", nil, bar)
+    infoHit:SetPoint("LEFT", 4, 0)
+    infoHit:SetSize(270, 28)
+    infoHit:EnableMouse(true)
+    local info = infoHit:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info:SetPoint("LEFT", 6, 0)
     info:SetFont(STANDARD_TEXT_FONT, 10, "")
     info:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
     info:SetText("SELL TERMINAL  ·  One-click safe listing")
+    UI.AttachTooltip(infoHit, {
+        title = "Future Gains (AH vs NPC Vendor)",
+        lines = {
+            "Extra gold you will earn by auctioning your sellable bag items instead of vendoring them (after the 5% AH cut).",
+            "Tags on rows: [EXP xN] = expired unsold N times · FLOOR = clamped to safe minimum · VENDOR = NPC pays more than AH · DE = disenchanting pays more!",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._info = info
 
     local scanBagsBtn = makeButton(bar, "SCAN BAGS", 82, 22, function()
@@ -38,12 +49,22 @@ local function buildSellTab(parent)
         AM.Scanner.ScanItemList(ids)
     end)
     scanBagsBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(scanBagsBtn, {
+        title = "Scan Sellable Bag Items",
+        lines = { "Queries live AH prices for every tradeable item currently in your bags." },
+    })
 
     local baitBtn = makeButton(bar, "SKIP BAIT: ON", 88, 22, function()
         AM.settings.skipBait = not AM.settings.skipBait
         UI.Refresh()
     end)
     baitBtn:SetPoint("RIGHT", scanBagsBtn, "LEFT", -4, 0)
+    UI.AttachTooltip(baitBtn, function()
+        local on = AM.settings and AM.settings.skipBait
+        GameTooltip:AddLine("Bait-Auction Guard: " .. (on and "ON" or "OFF"), on and 0.20 or 0.96, on and 0.83 or 0.36, on and 0.60 or 0.36)
+        GameTooltip:AddLine("Ignores tiny trap listings posted way below market price to trick auto-undercutters.", 0.85, 0.90, 0.95, true)
+        GameTooltip:AddLine("When ON, lists safely against the real market wall instead of matching the bait.", 0.58, 0.68, 0.78, true)
+    end)
     p._baitBtn = baitBtn
 
     local floorBtn = makeButton(bar, "FLOOR: 60%", 78, 22, function()
@@ -58,9 +79,9 @@ local function buildSellTab(parent)
     floorBtn:SetScript("OnEnter", function(self)
         self:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-        GameTooltip:AddLine("Min-Price Floor Guard", 0.22, 0.74, 0.97)
-        GameTooltip:AddLine("Clamps List price to at least X% of rolling median.", 0.85, 0.90, 0.95)
-        GameTooltip:AddLine("Prevents dumping into crash/bait listings.", 0.55, 0.65, 0.75)
+        GameTooltip:AddLine("Minimum Price Floor Guard", 0.22, 0.74, 0.97)
+        GameTooltip:AddLine("Refuses to undercut below X% of an item's normal price (cycles 60% -> 75% -> 50% -> OFF).", 0.85, 0.90, 0.95, true)
+        GameTooltip:AddLine("Protects you from accidentally dumping valuable mats during a temporary market crash.", 0.58, 0.68, 0.78, true)
         GameTooltip:Show()
     end)
     floorBtn:SetScript("OnLeave", function(self)
@@ -75,6 +96,13 @@ local function buildSellTab(parent)
         UI.Refresh()
     end)
     hidBtn:SetPoint("RIGHT", floorBtn, "LEFT", -4, 0)
+    UI.AttachTooltip(hidBtn, {
+        title = "Hidden & Locked Items",
+        lines = {
+            "Shows or hides items you muted with the [x] button or locked in the KEEPERS tab.",
+            "Click to temporarily peek at hidden bag items and unhide them.",
+        },
+    })
     p._hidBtn = hidBtn
 
     local durBtns = {}
@@ -86,6 +114,10 @@ local function buildSellTab(parent)
             UI.Refresh()
         end)
         db:SetPoint("RIGHT", prevD, "LEFT", -4, 0)
+        UI.AttachTooltip(db, {
+            title = "Auction Duration: " .. d[1],
+            lines = { "How long your listings stay up on the AH. Shorter duration = cheaper deposit fee if unsold." },
+        })
         durBtns[d[2]] = db
         prevD = db
     end
@@ -126,6 +158,10 @@ local function buildOrdersTab(parent)
         AM.Ledger.QueryOwnedOrders()
     end)
     qBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(qBtn, {
+        title = "Refresh Your Active Auctions",
+        lines = { "Fetches your current live listings from the Auction House and checks which ones are TOP vs UNDERCUT." },
+    })
 
     local sf = CreateFrame("ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
     sf:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -8)
@@ -154,20 +190,21 @@ local function buildAnalyticsTab(parent)
     styleBox(bar, COLORS.bg, COLORS.border)
 
     local lenses = {
-        { "COMMODITIES", "COMMODITIES", 94 },
-        { "WEAPONS",     "WEAPONS",     72 },
-        { "ARMOR_TYPE",  "ARMOR TYPE",  84 },
-        { "ARMOR_SLOT",  "ARMOR SLOT",  84 },
+        { "COMMODITIES", "COMMODITIES", 94, "Trade Goods, Recipes & Consumables", "Ores, herbs, cloth, leather, enchanting mats, potions, food, and recipes." },
+        { "WEAPONS",     "WEAPONS",     72, "Weapons Market", "Swords, axes, maces, bows, staves, wands, and guns listed on the AH." },
+        { "ARMOR_TYPE",  "ARMOR TYPE",  84, "Armor by Material", "Grouped by Cloth, Leather, Mail, Plate, and Shields." },
+        { "ARMOR_SLOT",  "ARMOR SLOT",  84, "Armor by Equipment Slot", "Grouped by Head, Chest, Legs, Rings, Trinkets, Cloaks, etc." },
     }
     p._lensBtns = {}
     local prevL = nil
     for _, ld in ipairs(lenses) do
-        local key, label, bw = ld[1], ld[2], ld[3]
+        local key, label, bw, tipT, tipD = ld[1], ld[2], ld[3], ld[4], ld[5]
         local lb = makeButton(bar, label, bw, 22, function()
             analyticsLens = key
             analyticsSub = "ALL"
             UI.Refresh()
         end)
+        UI.AttachTooltip(lb, { title = tipT, lines = { tipD } }, "ANCHOR_BOTTOMRIGHT")
         if not prevL then
             lb:SetPoint("LEFT", bar, "LEFT", 6, 0)
         else
@@ -186,8 +223,8 @@ local function buildAnalyticsTab(parent)
         self:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
         GameTooltip:AddLine("Troll-Listing Filter", 0.22, 0.74, 0.97)
-        GameTooltip:AddLine("2+ LISTINGS hides 1-of-1 meme buyouts.", 0.85, 0.90, 0.95)
-        GameTooltip:AddLine("Click to toggle ALL LISTINGS (includes rare 1-of-1s).", 0.55, 0.65, 0.75)
+        GameTooltip:AddLine("2+ LISTINGS hides single-seller meme/overpriced buyouts.", 0.85, 0.90, 0.95, true)
+        GameTooltip:AddLine("Click to toggle ALL LISTINGS (includes rare 1-of-1 items).", 0.55, 0.65, 0.75, true)
         GameTooltip:Show()
     end)
     filterBtn:SetScript("OnLeave", function(self)
@@ -197,16 +234,22 @@ local function buildAnalyticsTab(parent)
     end)
     p._filterBtn = filterBtn
 
-    local sorts = { { "MOVERS", "MOVERS", 56 }, { "QTY", "VOL", 36 }, { "CAP", "CAP", 40 }, { "PRICE", "PRICE", 48 } }
+    local sorts = {
+        { "MOVERS", "MOVERS", 56, "Sort by Biggest Price Movers", "Items whose current price jumped or crashed the most vs their normal price (SURGE / DRAIN / CRASH)." },
+        { "QTY",    "VOL",    36, "Sort by Supply Volume (VOL)", "Total number of units currently listed on the Auction House." },
+        { "CAP",    "CAP",    40, "Sort by Market Cap (CAP)", "Total gold value of all listed auctions for that item (Cheapest Price x Total Quantity)." },
+        { "PRICE",  "PRICE",  48, "Sort by Highest Price", "Highest current buyout price on the realm first." },
+    }
     p._sortBtns = {}
     local prevS = filterBtn
     for _, sd in ipairs(sorts) do
-        local key, label, bw = sd[1], sd[2], sd[3]
+        local key, label, bw, tipT, tipD = sd[1], sd[2], sd[3], sd[4], sd[5]
         local sb = makeButton(bar, label, bw, 22, function()
             analyticsSort = key
             UI.Refresh()
         end)
         sb:SetPoint("RIGHT", prevS, "LEFT", -4, 0)
+        UI.AttachTooltip(sb, { title = tipT, lines = { tipD } })
         p._sortBtns[key] = sb
         prevS = sb
     end
@@ -228,6 +271,7 @@ local function buildAnalyticsTab(parent)
     p._cards = {}
     for i = 1, 4 do
         local c = CreateFrame("Frame", nil, sumStrip, "BackdropTemplate")
+        c:EnableMouse(true)
         styleBox(c, COLORS.bg, COLORS.border)
         local ct = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         ct:SetPoint("TOPLEFT", 7, -5)
@@ -242,6 +286,16 @@ local function buildAnalyticsTab(parent)
         cv:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
         c._title = ct
         c._val = cv
+        UI.AttachTooltip(c, function(self)
+            local sm = self._subMeta
+            if not sm then return end
+            GameTooltip:AddLine(tostring(sm.name) .. " — Category Summary", 0.22, 0.74, 0.97)
+            GameTooltip:AddDoubleLine("Top Listing:", AM.Core.FormatGold(sm.maxPrice, true), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+            GameTooltip:AddDoubleLine("Category Market Cap:", AM.Core.FormatGold(sm.totalCap, true), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+            GameTooltip:AddDoubleLine("Distinct Items Listed:", tostring(sm.count or 0), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Cap = total gold value of all active AH listings in this category.", 0.55, 0.65, 0.75, true)
+        end, "ANCHOR_BOTTOMRIGHT")
         p._cards[i] = c
     end
     local function layoutSum()
@@ -290,14 +344,31 @@ local function buildKeepersTab(parent)
     bar:SetPoint("TOPRIGHT", -8, -8)
     styleBox(bar, COLORS.bg, COLORS.border)
 
-    local info = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info:SetPoint("LEFT", 10, 0)
+    local infoHit = CreateFrame("Frame", nil, bar)
+    infoHit:SetPoint("LEFT", 4, 0)
+    infoHit:SetSize(490, 28)
+    infoHit:EnableMouse(true)
+    local info = infoHit:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info:SetPoint("LEFT", 6, 0)
     info:SetFont(STANDARD_TEXT_FONT, 10, "")
     info:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
     info:SetText("KEEPERS  |cff64748b(Locked from Sell, Mail Dumper, Bank Flood/Worth, Floor & Drop)|r")
+    UI.AttachTooltip(infoHit, {
+        title = "Keeper Vault Protection",
+        lines = {
+            "Any item locked here is completely safe across all Azeroth Meteorology tools:",
+            "- Hidden from the SELL tab so you never list it by accident.",
+            "- Ignored by the Bank Alt Mail Dumper and Bank Flood/Worth alerts.",
+            "- Protected from bag floor/drop-cleanup suggestions.",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
 
     local lockBtn = makeButton(bar, "+ Lock", 60, 22, nil)
     lockBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(lockBtn, {
+        title = "Lock Item as Keeper",
+        lines = { "Shift-Click an item into the box (or type its ItemID) and click + Lock to protect it." },
+    })
 
     local eb = CreateFrame("EditBox", nil, bar, "BackdropTemplate")
     eb:SetSize(170, 22)
@@ -525,8 +596,38 @@ local function refreshSell(p)
             r._guard:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
             r._ignBtn = makeButton(r, "×", 20, 22, onSellIgnClick)
             r._ignBtn:SetPoint("RIGHT", -6, 0)
+            UI.AttachTooltip(r._ignBtn, function(self)
+                local isHidden = self._isIgnored
+                GameTooltip:AddLine(isHidden and "Unhide & Unlock Item" or "Hide from Sell (Lock as Keeper)", 0.22, 0.74, 0.97)
+                GameTooltip:AddLine(isHidden
+                    and "Restores this item to your Sell tab and removes it from Keepers."
+                    or "Hides this item from Sell and locks it in KEEPERS so you never list it by mistake.", 0.85, 0.90, 0.95, true)
+            end)
             r._listBtn = makeButton(r, "List", 62, 22, onSellListClick)
             r._listBtn:SetPoint("RIGHT", r._ignBtn, "LEFT", -4, 0)
+            UI.AttachTooltip(r._listBtn, function(self)
+                local ev = self._ev
+                if not ev then return end
+                if not ev.listPrice then
+                    GameTooltip:AddLine("Scan Item Price", 0.22, 0.74, 0.97)
+                    GameTooltip:AddLine("No AH price cached yet. Click at the AH to scan it before listing.", 0.85, 0.90, 0.95, true)
+                elseif ev.shouldDE then
+                    GameTooltip:AddLine("Disenchant Pays More! (DE)", 0.85, 0.27, 0.94)
+                    GameTooltip:AddLine("Disenchanting this item is worth more than listing it on the AH. Click only if you still want to list it.", 0.85, 0.90, 0.95, true)
+                elseif ev.vendorFloor then
+                    GameTooltip:AddLine("NPC Vendor Pays More! (VENDOR)", 0.96, 0.36, 0.36)
+                    GameTooltip:AddLine("After the 5% AH cut and deposit fee, selling to an NPC vendor nets more gold than listing on the AH.", 0.85, 0.90, 0.95, true)
+                elseif ev.belowFloor then
+                    GameTooltip:AddLine("Protected by Floor Guard (FLOOR)", 0.96, 0.62, 0.04)
+                    GameTooltip:AddLine("Current AH is crashed below your Floor %. Listing at your safe floor price instead of dumping.", 0.85, 0.90, 0.95, true)
+                elseif ev.isBait then
+                    GameTooltip:AddLine("Bait Listing Skipped (BAIT)", 0.96, 0.62, 0.04)
+                    GameTooltip:AddLine("Ignored a cheap trap auction and priced safely against the real market wall.", 0.85, 0.90, 0.95, true)
+                else
+                    GameTooltip:AddLine("One-Click List on AH", 0.20, 0.83, 0.60)
+                    GameTooltip:AddLine("Posts this stack at " .. AM.Core.FormatGold(ev.listPrice) .. " each for your chosen duration.", 0.85, 0.90, 0.95, true)
+                end
+            end)
             r:EnableMouse(true)
             r:SetScript("OnEnter", UI.ShowItemTooltip)
             r:SetScript("OnLeave", UI.HideTooltip)
@@ -585,6 +686,7 @@ local function refreshSell(p)
 
         r._ignBtn._label:SetText(isIgn and "+" or "×")
         r._ignBtn._item = item
+        r._ignBtn._isIgnored = isIgn
         r._listBtn._item = item
         r._listBtn._ev = ev
         r._listBtn._dur = dur
@@ -625,6 +727,25 @@ local function refreshOrders(p)
             r._status:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
             r._cancel = makeButton(r, "Cancel", 64, 20, onOrderCancelClick)
             r._cancel:SetPoint("RIGHT", -6, 0)
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", function(self)
+                local ord = self._orderData
+                if not ord then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(tostring(ord.name or "Order") .. " x" .. tostring(ord.qty or 1), 0.22, 0.74, 0.97)
+                GameTooltip:AddDoubleLine("Posted By:", tostring(ord.char or "?"), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+                GameTooltip:AddDoubleLine("Your Unit Price:", AM.Core.FormatGold(ord.unitPrice), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+                if self._mktMin and self._mktMin < (ord.unitPrice or 0) then
+                    GameTooltip:AddDoubleLine("Cheapest Rival:", AM.Core.FormatGold(self._mktMin), 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
+                    GameTooltip:AddLine("UNDERCUT: Another seller listed cheaper than you.", 0.96, 0.36, 0.36, true)
+                elseif self._mktMin then
+                    GameTooltip:AddLine("TOP: You hold the cheapest buyout on the AH right now!", 0.20, 0.83, 0.60, true)
+                else
+                    GameTooltip:AddLine("UNSCANNED: Run SCAN AH or FULL AH to check if you are still cheapest.", 0.58, 0.64, 0.72, true)
+                end
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", UI.HideTooltip)
             p._rows[i] = r
         end
         r:SetSize(rowW, 30)
@@ -636,6 +757,8 @@ local function refreshOrders(p)
         r._price:SetText("Yours: " .. AM.Core.FormatGold(o.unitPrice))
 
         local mktMin = AM.Core.GetBestKnownPrice(o.itemID)
+        r._orderData = o
+        r._mktMin = mktMin
         if mktMin and mktMin < o.unitPrice then
             r._status:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
             r._status:SetText("UNDERCUT (" .. AM.Core.FormatGold(mktMin, true) .. ")")
@@ -695,6 +818,7 @@ local function refreshAnalytics(p)
     for i = 1, 4 do
         local c = p._cards[i]
         local sm = data.subcats[i]
+        c._subMeta = sm
         if sm then
             c._title:SetText(string.upper(sm.name))
             c._val:SetText(string.format("Top: %s\nCap: %s (%d)",
@@ -755,6 +879,10 @@ local function refreshAnalytics(p)
             r._cap:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
             r._track = makeButton(r, "+ Track", 64, 20, onAnalyticsTrackClick)
             r._track:SetPoint("RIGHT", -6, 0)
+            UI.AttachTooltip(r._track, {
+                title = "Watchlist Tracker",
+                lines = { "Adds this item to your Market Watchlist (or jumps straight to its price chart if already tracked)." },
+            })
             r:EnableMouse(true)
             r:SetScript("OnEnter", UI.ShowItemTooltip)
             r:SetScript("OnLeave", UI.HideTooltip)

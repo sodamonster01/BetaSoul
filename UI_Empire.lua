@@ -30,6 +30,10 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     aucBtn:SetPoint("LEFT", 6, 0)
+    UI.AttachTooltip(aucBtn, {
+        title = "Auction Cashflow & History",
+        lines = { "Every AH sale and purchase captured from your mailbox, with daily inflow/outflow chart." },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._aucBtn = aucBtn
 
     local trdBtn = makeButton(bar, "MY TRADES", 76, 22, function()
@@ -37,6 +41,13 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     trdBtn:SetPoint("LEFT", aucBtn, "RIGHT", 4, 0)
+    UI.AttachTooltip(trdBtn, {
+        title = "Personal Flip & Trade Scorecard",
+        lines = {
+            "Compares your average buy price vs your average sell price (after 5% AH cut) per item.",
+            "Shows which flips actually made you gold and how much inventory you are still holding.",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._trdBtn = trdBtn
 
     local mobBtn = makeButton(bar, "MOB EV", 60, 22, function()
@@ -44,6 +55,13 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     mobBtn:SetPoint("LEFT", trdBtn, "RIGHT", 4, 0)
+    UI.AttachTooltip(mobBtn, {
+        title = "Mob Expected Value (Gold per Kill)",
+        lines = {
+            "Ranks monsters you have killed by average coin + AH loot value per kill.",
+            "Mobs become calibrated ('cal') once you have logged 10+ kills.",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._mobBtn = mobBtn
 
     local farmBtn = makeButton(bar, "FARM & NODES", 94, 22, function()
@@ -51,6 +69,10 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     farmBtn:SetPoint("LEFT", mobBtn, "RIGHT", 4, 0)
+    UI.AttachTooltip(farmBtn, {
+        title = "Mining/Herb Value & Timed Farm Sessions",
+        lines = { "Tracks average gold per ore vein/herb node and timed Gold-per-Hour farming sessions (/am farm)." },
+    }, "ANCHOR_BOTTOMRIGHT")
     p._farmBtn = farmBtn
 
     local lbl = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -69,6 +91,10 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     charBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(charBtn, {
+        title = "Character Filter",
+        lines = { "Toggle between all characters on your account or only the character you are logged into." },
+    })
     p._charBtn = charBtn
 
     p._hBtns = {}
@@ -80,6 +106,10 @@ local function buildLedgerTab(parent)
             UI.Refresh()
         end)
         hb:SetPoint("RIGHT", prev, "LEFT", -4, 0)
+        UI.AttachTooltip(hb, {
+            title = "Time Window: " .. h[1],
+            lines = { "Filters sales, buys, and flip metrics to this time range." },
+        })
         p._hBtns[h[2]] = hb
         prev = hb
     end
@@ -95,6 +125,14 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     trdSortBtn:SetPoint("RIGHT", prev, "LEFT", -4, 0)
+    UI.AttachTooltip(trdSortBtn, {
+        title = "Trade Sort Mode",
+        lines = {
+            "PROFIT = Highest total realized gold profit first.",
+            "SPREAD = Highest % profit margin per item first (two-way flips only).",
+            "VOL = Highest total units bought/sold first.",
+        },
+    })
     trdSortBtn:Hide()
     p._trdSortBtn = trdSortBtn
 
@@ -105,6 +143,13 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     mobFilterBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(mobFilterBtn, {
+        title = "Calibrated Mobs Filter (10+ Kills)",
+        lines = {
+            "10+ ONLY hides mobs with fewer than 10 kills so lucky 1-kill green drops don't skew your rankings.",
+            "Click to toggle between 10+ ONLY and ALL MOBS.",
+        },
+    })
     mobFilterBtn:Hide()
     p._mobFilterBtn = mobFilterBtn
 
@@ -134,6 +179,13 @@ local function buildLedgerTab(parent)
         end
     end)
     mobPruneBtn:SetPoint("RIGHT", mobFilterBtn, "LEFT", -4, 0)
+    UI.AttachTooltip(mobPruneBtn, {
+        title = "Prune Low-Sample Mobs (<10 Kills)",
+        lines = {
+            "Permanently clears out one-off quest mobs you killed fewer than 10 times to keep your database clean.",
+            "Requires a second click within 4 seconds to confirm.",
+        },
+    })
     mobPruneBtn:Hide()
     p._mobPruneBtn = mobPruneBtn
 
@@ -144,6 +196,10 @@ local function buildLedgerTab(parent)
         UI.Refresh()
     end)
     sessBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(sessBtn, {
+        title = "Timed Farm Session (/am farm)",
+        lines = { "Starts or stops a live Gold-per-Hour timer that counts every coin, looted item, and mined vein." },
+    })
     sessBtn:Hide()
     p._sessBtn = sessBtn
 
@@ -154,8 +210,35 @@ local function buildLedgerTab(parent)
     kpiStrip:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -8)
     p._kpis = {}
     local kTitles = { "GROSS SALES", "AH SPENT", "NET PROFIT", "AH CUT PAID" }
+    local LEDGER_KPI_TIPS = {
+        AUCTIONS = {
+            { "Gross AH Sales", "Total gold received from sold auctions before subtracting what you bought." },
+            { "Total AH Spent", "Total gold spent buying items on the Auction House in this window." },
+            { "Net Cashflow Profit", "Gross Sales minus AH Spent (and 5% AH cut). Negative just means you stocked up on inventory!" },
+            { "5% Auction House Cut", "Total brokerage fees kept by the Auction House on your completed sales." },
+        },
+        TRADES = {
+            { "Items Traded", "Total distinct items bought or sold, and how many were two-way flips (both bought AND sold)." },
+            { "Two-Way Flip Net", "Realized profit on items you both bought AND resold on the AH (already net of 5% cut)." },
+            { "Average Flip Margin", "Average percentage profit per unit across all your two-way flips." },
+            { "Top Flip Item", "Your single most profitable flipped item in this time window." },
+        },
+        MOBS = {
+            { "Mobs Tracked (Calibrated)", "Total distinct monsters logged. 'cal' = mobs with 10+ kills (reliable gold/kill average)." },
+            { "Total Mob Kills", "Total looted kills recorded across all tracked monsters." },
+            { "Best Mob / Kill", "Highest average coin + AH loot value per kill among your filtered mobs." },
+            { "Average EV / Kill", "Expected Value (EV) = weighted average coin + AH loot value across all tracked kills." },
+        },
+        FARM = {
+            { "Farm Session Status", "Shows whether a timed /am farm session is currently recording." },
+            { "Gold Per Hour", "Estimated total coin + loot + ore/herb value earned per hour." },
+            { "Gathering Nodes Tracked", "Distinct ore veins & herb types logged and total gathers." },
+            { "Best Node / Vein", "Highest average AH gold value earned per single vein or herb gather." },
+        },
+    }
     for i = 1, 4 do
         local c = CreateFrame("Frame", nil, kpiStrip, "BackdropTemplate")
+        c:EnableMouse(true)
         styleBox(c, COLORS.bg, COLORS.border)
         local ct = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         ct:SetPoint("TOPLEFT", 8, -5)
@@ -167,6 +250,15 @@ local function buildLedgerTab(parent)
         cv:SetFont(STANDARD_TEXT_FONT, 13, "OUTLINE")
         c._title = ct
         c._val = cv
+        local cardIdx = i
+        UI.AttachTooltip(c, function()
+            local tipSet = LEDGER_KPI_TIPS[ledgerView] or LEDGER_KPI_TIPS.AUCTIONS
+            local pair = tipSet[cardIdx]
+            if pair then
+                GameTooltip:AddLine(pair[1], 0.22, 0.74, 0.97)
+                GameTooltip:AddLine(pair[2], 0.85, 0.90, 0.95, true)
+            end
+        end, "ANCHOR_BOTTOMRIGHT")
         p._kpis[i] = c
     end
     local function layoutKpis()
@@ -236,6 +328,10 @@ local function buildAssetsTab(parent)
         UI.Refresh()
     end)
     snapBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(snapBtn, {
+        title = "Snapshot Bags & Active Orders",
+        lines = { "Updates this character's bag/gold count and refreshes active AH order values." },
+    })
 
     p._hBtns = {}
     local ahs = { { "ALL", 0 }, { "30D", 30 }, { "7D", 7 } }
@@ -246,6 +342,10 @@ local function buildAssetsTab(parent)
             UI.Refresh()
         end)
         hb:SetPoint("RIGHT", prevH, "LEFT", -4, 0)
+        UI.AttachTooltip(hb, {
+            title = "Net Worth Chart Window: " .. h[1],
+            lines = { "Controls how many days of daily net-worth history are drawn on the graph." },
+        })
         p._hBtns[h[2]] = hb
         prevH = hb
     end
@@ -257,8 +357,15 @@ local function buildAssetsTab(parent)
     kpiStrip:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -6)
     p._kpis = {}
     local aTitles = { "TOTAL NET WORTH", "WALLET GOLD (ALL)", "BAG & BANK ASSETS", "ACTIVE AH ORDERS", "DE SNIPE PROFIT" }
+    local assetCardTips = {
+        { "Account Empire Net Worth", "Wallet Gold + Bag & Bank Items + Active AH Listings across all your snapshotted characters." },
+        { "Wallet Gold (All Chars)", "Liquid coin sitting directly in your characters' pockets." },
+        { "Bag & Bank Inventory Value", "Estimated AH value of tradeable items stored in your bags and banks." },
+        { "Active Auction Orders", "Total buyout value of auctions you currently have listed on the AH." },
+    }
     for i = 1, 5 do
         local c = CreateFrame("Frame", nil, kpiStrip, "BackdropTemplate")
+        c:EnableMouse(true)
         styleBox(c, COLORS.bg, (i == 5) and { 0.45, 0.20, 0.56, 1 } or COLORS.border)
         local ct = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         ct:SetPoint("TOPLEFT", 8, -5)
@@ -269,6 +376,9 @@ local function buildAssetsTab(parent)
         cv:SetPoint("BOTTOMLEFT", 8, 6)
         cv:SetFont(STANDARD_TEXT_FONT, 12, "OUTLINE")
         c._val = cv
+        if assetCardTips[i] then
+            UI.AttachTooltip(c, { title = assetCardTips[i][1], lines = { assetCardTips[i][2] } }, "ANCHOR_BOTTOMRIGHT")
+        end
         p._kpis[i] = c
     end
     local function layoutAKpis()
@@ -349,15 +459,24 @@ local function onTradeRowEnter(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     if it.itemID and GameTooltip.SetItemByID then
         GameTooltip:SetItemByID(it.itemID)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Your Personal Trade Record:", 0.22, 0.74, 0.97)
     else
         GameTooltip:AddLine(it.name or "Item", 0.22, 0.74, 0.97)
-        if it.avgBuy then
-            GameTooltip:AddDoubleLine("Your Avg Buy:", AM.Core.FormatGold(it.avgBuy) .. " (x" .. it.buyQty .. ")", 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
-        end
-        if it.avgSellNet then
-            GameTooltip:AddDoubleLine("Your Avg Sell (net):", AM.Core.FormatGold(it.avgSellNet) .. " (x" .. it.sellQty .. ")", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
-        end
     end
+    if it.avgBuy and (it.buyQty or 0) > 0 then
+        GameTooltip:AddDoubleLine("Your Avg Buy:", AM.Core.FormatGold(it.avgBuy) .. " (x" .. it.buyQty .. ")", 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
+    else
+        GameTooltip:AddDoubleLine("Source:", "Farmed / Looted (0 bought on AH)", 0.75, 0.82, 0.90, 0.65, 0.72, 0.80)
+    end
+    if it.avgSellNet and (it.sellQty or 0) > 0 then
+        GameTooltip:AddDoubleLine("Your Avg Sell (net 5%):", AM.Core.FormatGold(it.avgSellNet) .. " (x" .. it.sellQty .. ")", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+    end
+    if it.openQty and it.openQty > 0 then
+        GameTooltip:AddDoubleLine("Still Holding [hold]:", tostring(it.openQty) .. " unsold units", 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+        GameTooltip:AddLine("Profit shown is only for units already resold — held stock isn't counted as a loss.", 0.55, 0.65, 0.75, true)
+    end
+    GameTooltip:AddLine("Click row to jump to this item's Market chart.", 0.52, 0.62, 0.72)
     GameTooltip:Show()
 end
 
@@ -383,6 +502,9 @@ local function onDECardEnter(self)
         GameTooltip:AddDoubleLine("Net DE Snipe Profit:",
             string.format("%s%s (%+.0f%% ROI)", pos and "+" or "", AM.Core.FormatGold(deSum.snipeProfit), deSum.snipeRoiPct or 0),
             0.85, 0.90, 0.95, pos and 0.20 or 0.96, pos and 0.83 or 0.36, pos and 0.60 or 0.36)
+        if not pos then
+            GameTooltip:AddLine("Note: Negative usually means bad RNG on a small sample OR mats priced low right now.", 0.58, 0.68, 0.78, true)
+        end
     else
         GameTooltip:AddLine("No AH-bought DE snipes logged yet.", 0.65, 0.72, 0.80)
         GameTooltip:AddLine("Buy gear from MARKET -> DE SNIPE, loot mail, then Disenchant!", 0.55, 0.64, 0.74, true)
@@ -715,6 +837,9 @@ local function refreshLedger(p)
                 r._amt:SetPoint("RIGHT", -8, 0)
                 r._del:Hide()
             end
+            r._mobData = nil
+            r:SetScript("OnEnter", nil)
+            r:SetScript("OnLeave", nil)
             r:Show()
         end
         p._content:SetHeight(math.max(1, shown * 26))
@@ -798,6 +923,31 @@ local function refreshLedger(p)
             r._del._delNodeID = nil
             r._del._delSessionIdx = nil
             r._del:Show()
+            r:EnableMouse(true)
+            r._mobData = m
+            r._isMostWanted = isMostWanted
+            r:SetScript("OnEnter", function(self)
+                local md = self._mobData
+                if not md then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine((self._isMostWanted and "[MOST WANTED] " or "") .. tostring(md.name), self._isMostWanted and 1.00 or 0.22, self._isMostWanted and 0.84 or 0.74, self._isMostWanted and 0.00 or 0.97)
+                if md.zone and md.zone ~= "" then
+                    GameTooltip:AddDoubleLine("Zone:", md.zone, 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+                end
+                GameTooltip:AddDoubleLine("Expected Value / Kill:", "~" .. AM.Core.FormatGold(md.evPerKill, true) .. " (coin + AH loot)", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+                GameTooltip:AddDoubleLine("Kills Logged (n):", string.format("%d %s", md.kills or 0, md.calibrated and "(calibrated)" or "(needs 10+ to calibrate)"),
+                    0.75, 0.82, 0.90, md.calibrated and 0.20 or 0.96, md.calibrated and 0.83 or 0.62, md.calibrated and 0.60 or 0.04)
+                if md.topDrops and #md.topDrops > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("Top Valuable Drops:", 0.58, 0.64, 0.72)
+                    for di = 1, math.min(4, #md.topDrops) do
+                        local td = md.topDrops[di]
+                        GameTooltip:AddDoubleLine("  " .. tostring(td.name), string.format("%.0f%% drop rate", td.ratePct or 0), 0.85, 0.90, 0.95, 0.68, 0.76, 0.86)
+                    end
+                end
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", UI.HideTooltip)
             r:Show()
         end
         p._content:SetHeight(math.max(1, shown * 26))
@@ -857,6 +1007,9 @@ local function refreshLedger(p)
         r._amt:ClearAllPoints()
         r._amt:SetPoint("RIGHT", -8, 0)
         if r._del then r._del:Hide() end
+        r._mobData = nil
+        r:SetScript("OnEnter", nil)
+        r:SetScript("OnLeave", nil)
         r:Show()
     end
     p._content:SetHeight(math.max(1, shown * 24))
@@ -950,9 +1103,39 @@ local function refreshAssets(p)
             r._badge = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r._badge:SetPoint("RIGHT", -8, 0)
             r._badge:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", function(self)
+                local ad = self._assetData
+                local anData = self._assetAnalysis
+                if not ad then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                if ad.id and GameTooltip.SetItemByID then
+                    GameTooltip:SetItemByID(ad.id)
+                    GameTooltip:AddLine(" ")
+                else
+                    GameTooltip:AddLine(tostring(ad.name), 0.22, 0.74, 0.97)
+                end
+                GameTooltip:AddDoubleLine("Stored Across:", tostring(ad.breakdown or ""), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+                if ad.totalValue and ad.totalValue > 0 then
+                    GameTooltip:AddDoubleLine("Est. Stack Value:", AM.Core.FormatGold(ad.totalValue), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+                end
+                if anData and anData.verdictCode then
+                    local code = anData.verdictCode
+                    local desc = (code == "HOLD") and "Current AH price is below normal — hold onto your stash until prices rebound."
+                        or ((code == "CAL") and "Calibrating — needs a few more AH scans to know this item's normal price."
+                        or ((code == "SELL" or code == "SELL NOW") and "Price is above normal right now — great time to sell!"
+                        or "Fair market price right now."))
+                    GameTooltip:AddDoubleLine("Market Signal:", tostring(code), 0.75, 0.82, 0.90, anData.color[1], anData.color[2], anData.color[3])
+                    GameTooltip:AddLine(desc, 0.72, 0.80, 0.88, true)
+                end
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", UI.HideTooltip)
             p._rows[i] = r
         end
         local an = AM.Stats.Analyze(AM.Core.GetHistory(a.id), AM.settings.horizonDays or 14, AM.settings.minSamples or 5)
+        r._assetData = a
+        r._assetAnalysis = an
         r:SetSize(rowW, 30)
         r._who:ClearAllPoints()
         r._who:SetPoint("LEFT", r, "LEFT", whoX, 0)

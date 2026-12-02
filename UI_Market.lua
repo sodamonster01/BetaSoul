@@ -270,6 +270,15 @@ local function buildMarketTab(parent)
         state.selectedKey = AM.INDEX_KEY
         UI.Refresh()
     end)
+    UI.AttachTooltip(tokenBtn, {
+        title = "Realm Gathering Basket Index (Base 100)",
+        lines = {
+            "Tracks overall realm material prices compared to their baseline (100).",
+            "Below 100 = Buyer's Market (mats are cheaper than usual — good time to stock up).",
+            "Above 100 = Seller's Market (mats are pricey — great time to sell!).",
+            "Click to view the Basket Index chart.",
+        },
+    }, "ANCHOR_RIGHT")
     p._tokenBtn = tokenBtn
 
     local modeRow = CreateFrame("Frame", nil, side)
@@ -283,6 +292,10 @@ local function buildMarketTab(parent)
     end)
     wlModeBtn:SetPoint("LEFT", 0, 0)
     wlModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(wlModeBtn, {
+        title = "Watchlist",
+        lines = { "Your tracked items with price history, alerts, and Buy/Sell signals." },
+    }, "ANCHOR_RIGHT")
     local essModeBtn = makeButton(modeRow, "RESTOCK", 60, 20, function()
         state.marketSideMode = "ESSENTIALS"
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
@@ -290,6 +303,10 @@ local function buildMarketTab(parent)
     end)
     essModeBtn:SetPoint("LEFT", wlModeBtn, "RIGHT", 3, 0)
     essModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(essModeBtn, {
+        title = "Consumable Restock",
+        lines = { "Shows level-appropriate food, water, potions, and bandages you're low on — compares AH vs NPC vendor price." },
+    }, "ANCHOR_RIGHT")
     local flipModeBtn = makeButton(modeRow, "FLIP", 46, 20, function()
         state.marketSideMode = "FLIPPER"
         state.flipperCache = nil
@@ -298,6 +315,13 @@ local function buildMarketTab(parent)
     end)
     flipModeBtn:SetPoint("LEFT", essModeBtn, "RIGHT", 3, 0)
     flipModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(flipModeBtn, {
+        title = "AH Flip Finder",
+        lines = {
+            "Finds items currently listed way below their normal price so you can buy low and relist high.",
+            "Ranked by estimated Net Profit % (after the 5% AH cut).",
+        },
+    }, "ANCHOR_RIGHT")
     local deModeBtn = makeButton(modeRow, "DE SNIPE", 61, 20, function()
         state.marketSideMode = "DESNIPE"
         state.deSnipeCache = nil
@@ -306,6 +330,12 @@ local function buildMarketTab(parent)
     end)
     deModeBtn:SetPoint("RIGHT", 0, 0)
     deModeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(deModeBtn, {
+        title = "Disenchant & Vendor Snipes",
+        lines = {
+            "Finds cheap AH gear worth MORE when disenchanted into dust/essences — or sold straight to an NPC vendor!",
+        },
+    }, "ANCHOR_RIGHT")
     p._wlModeBtn = wlModeBtn
     p._essModeBtn = essModeBtn
     p._flipModeBtn = flipModeBtn
@@ -320,11 +350,19 @@ local function buildMarketTab(parent)
         UI.Refresh()
     end)
     buyLensBtn:SetPoint("LEFT", 0, 0)
+    UI.AttachTooltip(buyLensBtn, {
+        title = "Buy Lens (Bargain Hunter)",
+        lines = { "Highlights items cheaper than their normal price in green so you can spot deals to buy." },
+    }, "ANCHOR_RIGHT")
     local sellLensBtn = makeButton(lensRow, "SELL LENS", 112, 20, function()
         state.marketLens = "SELL"
         UI.Refresh()
     end)
     sellLensBtn:SetPoint("RIGHT", 0, 0)
+    UI.AttachTooltip(sellLensBtn, {
+        title = "Sell Lens (Profit Taker)",
+        lines = { "Highlights items priced ABOVE normal in green so you know when to unload your stash." },
+    }, "ANCHOR_RIGHT")
     p._lensRow = lensRow
     p._buyLensBtn = buyLensBtn
     p._sellLensBtn = sellLensBtn
@@ -354,6 +392,10 @@ local function buildMarketTab(parent)
     essCharBtn._label:SetPoint("LEFT", 6, 0)
     essCharBtn._label:SetPoint("RIGHT", -6, 0)
     essCharBtn._label:SetJustifyH("LEFT")
+    UI.AttachTooltip(essCharBtn, {
+        title = "Switch Restock Character",
+        lines = { "Click to cycle between your characters and see consumables tuned for that character's level." },
+    }, "ANCHOR_RIGHT")
     local essScanBtn = makeButton(essRow, "Scan", 50, 20, function()
         local list = p._lastEssentials or {}
         local ids = {}
@@ -363,6 +405,10 @@ local function buildMarketTab(parent)
         end
     end)
     essScanBtn:SetPoint("RIGHT", 0, 0)
+    UI.AttachTooltip(essScanBtn, {
+        title = "Scan Restock Items",
+        lines = { "Checks live AH prices for every consumable in this restock list." },
+    }, "ANCHOR_RIGHT")
     p._essRow = essRow
     p._essCharBtn = essCharBtn
     p._essScanBtn = essScanBtn
@@ -381,6 +427,13 @@ local function buildMarketTab(parent)
     end)
     flipGapBtn:SetPoint("LEFT", 0, 0)
     flipGapBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(flipGapBtn, {
+        title = "Air-Gap Scoop Mode",
+        lines = {
+            "Finds sudden price gaps on the live AH where a few cheap listings sit way below the next price wall.",
+            "Buy the cheap pocket and relist just under the wall — no long wait for a market rebound!",
+        },
+    }, "ANCHOR_RIGHT")
     local flipMatsBtn = makeButton(flipRow, "MATS", 42, 20, function()
         flipperMatsOnly = not flipperMatsOnly
         state.flipperCache = nil
@@ -389,6 +442,10 @@ local function buildMarketTab(parent)
     end)
     flipMatsBtn:SetPoint("LEFT", flipGapBtn, "RIGHT", 3, 0)
     flipMatsBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(flipMatsBtn, {
+        title = "Materials & Consumables Only",
+        lines = { "Focuses on fast-selling ores, herbs, cloth, leather, and potions (hides slow BoE gear)." },
+    }, "ANCHOR_RIGHT")
     local flipFloodBtn = makeButton(flipRow, "FLOOD", 52, 20, function()
         flipperFloodOnly = not flipperFloodOnly
         state.flipperCache = nil
@@ -397,6 +454,13 @@ local function buildMarketTab(parent)
     end)
     flipFloodBtn:SetPoint("LEFT", flipMatsBtn, "RIGHT", 3, 0)
     flipFloodBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(flipFloodBtn, {
+        title = "Supply-Flood Dips Only",
+        lines = {
+            "Only shows items whose current AH supply is higher than normal (e.g. 2x flood).",
+            "Floods happen when lots of farmers list at once and temporarily tank the price — prime rebound targets!",
+        },
+    }, "ANCHOR_RIGHT")
     local flipCountLbl = flipRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     flipCountLbl:SetPoint("RIGHT", -2, 0)
     flipCountLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
@@ -427,6 +491,12 @@ local function buildMarketTab(parent)
     end)
     deRoiBtn:SetPoint("LEFT", 0, 0)
     deRoiBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    UI.AttachTooltip(deRoiBtn, {
+        title = "Minimum Return on Investment (ROI)",
+        lines = {
+            "Filters out thin-margin deals. Cycles minimum profit % between 5%+, 10%+, and 20%+ (after 5% AH cut).",
+        },
+    }, "ANCHOR_RIGHT")
     local deVendBtn = makeButton(deRow, "+VENDOR", 64, 20, function()
         deSnipeIncludeVendor = not deSnipeIncludeVendor
         state.deSnipeCache = nil
@@ -435,6 +505,12 @@ local function buildMarketTab(parent)
     end)
     deVendBtn:SetPoint("LEFT", deRoiBtn, "RIGHT", 4, 0)
     deVendBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    UI.AttachTooltip(deVendBtn, {
+        title = "Include Below-Vendor Deals",
+        lines = {
+            "Also highlights gear listed on the AH for LESS than an NPC vendor pays — instant, zero-risk profit!",
+        },
+    }, "ANCHOR_RIGHT")
     local deCountLbl = deRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     deCountLbl:SetPoint("RIGHT", -2, 0)
     deCountLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
@@ -446,7 +522,7 @@ local function buildMarketTab(parent)
 
     local wlScroll = CreateFrame("ScrollFrame", nil, side, "UIPanelScrollFrameTemplate")
     wlScroll:SetPoint("TOPLEFT", lensRow, "BOTTOMLEFT", 0, -5)
-    wlScroll:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -24, 38)
+    wlScroll:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -24, 34)
     wlScroll:EnableMouse(true)
     if wlScroll.SetClipsChildren then wlScroll:SetClipsChildren(true) end
     local wlContent = CreateFrame("Frame", nil, wlScroll)
@@ -460,30 +536,39 @@ local function buildMarketTab(parent)
     p._deRows = {}
 
     local deFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    deFooter:SetPoint("BOTTOMLEFT", 8, 10)
-    deFooter:SetPoint("BOTTOMRIGHT", -8, 10)
+    deFooter:SetPoint("BOTTOMLEFT", 8, 5)
+    deFooter:SetPoint("BOTTOMRIGHT", -8, 5)
+    deFooter:SetHeight(24)
     deFooter:SetJustifyH("LEFT")
-    deFooter:SetFont(STANDARD_TEXT_FONT, 9, "")
+    deFooter:SetJustifyV("MIDDLE")
+    deFooter:SetWordWrap(true)
+    deFooter:SetFont(STANDARD_TEXT_FONT, 8, "")
     deFooter:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-    deFooter:SetText("Ranked by Net Profit (DE EV after 5% or Vendor).")
+    deFooter:SetText("Sorted by net profit (DE mats or NPC vendor).")
     deFooter:Hide()
     p._deFooter = deFooter
 
     local flipFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    flipFooter:SetPoint("BOTTOMLEFT", 8, 10)
-    flipFooter:SetPoint("BOTTOMRIGHT", -8, 10)
+    flipFooter:SetPoint("BOTTOMLEFT", 8, 5)
+    flipFooter:SetPoint("BOTTOMRIGHT", -8, 5)
+    flipFooter:SetHeight(24)
     flipFooter:SetJustifyH("LEFT")
-    flipFooter:SetFont(STANDARD_TEXT_FONT, 9, "")
+    flipFooter:SetJustifyV("MIDDLE")
+    flipFooter:SetWordWrap(true)
+    flipFooter:SetFont(STANDARD_TEXT_FONT, 8, "")
     flipFooter:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-    flipFooter:SetText("Ranked by Net Flip ROI (after 5% cut). Click for chart.")
+    flipFooter:SetText("Sorted by net Flip ROI (after 5% cut). Click for chart.")
     flipFooter:Hide()
     p._flipFooter = flipFooter
 
     local essFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    essFooter:SetPoint("BOTTOMLEFT", 8, 10)
-    essFooter:SetPoint("BOTTOMRIGHT", -8, 10)
+    essFooter:SetPoint("BOTTOMLEFT", 8, 5)
+    essFooter:SetPoint("BOTTOMRIGHT", -8, 5)
+    essFooter:SetHeight(24)
     essFooter:SetJustifyH("LEFT")
-    essFooter:SetFont(STANDARD_TEXT_FONT, 9, "")
+    essFooter:SetJustifyV("MIDDLE")
+    essFooter:SetWordWrap(true)
+    essFooter:SetFont(STANDARD_TEXT_FONT, 8, "")
     essFooter:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
     essFooter:SetText("At AH: Quote -> Open AH (1 stack). Click row for chart.")
     essFooter:Hide()
@@ -594,6 +679,8 @@ local function buildMarketTab(parent)
 
     local baroVerdict = baro:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     baroVerdict:SetPoint("TOPLEFT", 10, -5)
+    baroVerdict:SetJustifyH("LEFT")
+    baroVerdict:SetWordWrap(false)
     baroVerdict:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
     p._baroVerdict = baroVerdict
 
@@ -662,7 +749,7 @@ local function buildMarketTab(parent)
     apClose:SetPoint("TOPRIGHT", -6, -5)
     p._alertPop = alertPop
 
-    local alertBtn = makeButton(baro, "+ Deal Alert", 104, 18, function()
+    local alertBtn = makeButton(baro, "+ Deal Alert", 112, 30, function()
         if state.selectedKey == AM.INDEX_KEY then return end
         if alertPop:IsShown() then
             alertPop:Hide()
@@ -681,26 +768,55 @@ local function buildMarketTab(parent)
         alertPop:Show()
         apBox:SetFocus()
     end)
-    alertBtn:SetPoint("TOPRIGHT", baro, "TOPRIGHT", -8, -4)
+    alertBtn:SetPoint("RIGHT", baro, "RIGHT", -6, 0)
+    alertBtn._label:SetFont(STANDARD_TEXT_FONT, 10, "")
     p._alertBtn = alertBtn
 
-    local findBtn = makeButton(baro, "Find", 48, 18, function()
+    local findBtn = makeButton(baro, "Find (AH)", 112, 30, function(self)
         if state.selectedKey == AM.INDEX_KEY then return end
         local nm = p._selectedItemName
-        if nm and nm ~= "" and AM.Core and AM.Core.SearchAHItem then
-            local ok, msg = AM.Core.SearchAHItem(nm)
+        local opener = (AM.Core and AM.Core.OpenItemToBuy) or (AM.Core and AM.Core.SearchAHItem)
+        if opener then
+            local ok, msg
+            if AM.Core and AM.Core.OpenItemToBuy then
+                ok, msg = AM.Core.OpenItemToBuy(state.selectedKey, nm)
+            else
+                ok, msg = AM.Core.SearchAHItem(nm)
+            end
             if not ok and msg then
                 print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
             end
         end
     end)
     findBtn:SetPoint("RIGHT", alertBtn, "LEFT", -6, 0)
+    findBtn._buyHoverWired = true
+    findBtn:SetScript("OnEnter", function(self)
+        local c = self._buyHoverBorder or COLORS.cyan
+        self:SetBackdropBorderColor(c[1], c[2], c[3], 1)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        local info = self._buyTip
+        if info then
+            GameTooltip:AddLine(info.title, info.r, info.g, info.b)
+            if info.line1 then GameTooltip:AddLine(info.line1, 0.85, 0.90, 0.95, true) end
+            if info.line2 then GameTooltip:AddLine(info.line2, 0.62, 0.70, 0.80, true) end
+        else
+            GameTooltip:AddLine("Open in Auction House", 0.22, 0.74, 0.97)
+        end
+        GameTooltip:Show()
+    end)
+    findBtn:SetScript("OnLeave", function(self)
+        local b = self._buyBorder or COLORS.border
+        self:SetBackdropBorderColor(b[1], b[2], b[3], 1)
+        GameTooltip:Hide()
+    end)
+    baroVerdict:SetPoint("RIGHT", findBtn, "LEFT", -10, 0)
     p._findBtn = findBtn
 
     local baroReceipt = baro:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     baroReceipt:SetPoint("BOTTOMLEFT", 10, 5)
-    baroReceipt:SetPoint("RIGHT", -10, 0)
+    baroReceipt:SetPoint("RIGHT", findBtn, "LEFT", -10, 0)
     baroReceipt:SetJustifyH("LEFT")
+    baroReceipt:SetWordWrap(false)
     baroReceipt:SetFont(STANDARD_TEXT_FONT, 10, "")
     baroReceipt:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
     p._baroReceipt = baroReceipt
@@ -796,9 +912,157 @@ local function buildMarketTab(parent)
 end
 
 
+-- Price-vs-median color styling for morphing Find -> BUY buttons
+local BUY_PALETTE = {
+    BARGAIN = {
+        bg = { 0.05, 0.30, 0.18, 1 },
+        border = { 0.20, 0.88, 0.56, 1 },
+        hover = { 0.36, 1.00, 0.72, 1 },
+        text = { 0.32, 1.00, 0.68, 1 },
+    },
+    FAIR = {
+        bg = { 0.24, 0.16, 0.04, 1 },
+        border = { 0.96, 0.62, 0.04, 1 },
+        hover = { 1.00, 0.78, 0.28, 1 },
+        text = { 1.00, 0.78, 0.25, 1 },
+    },
+    OVERPRICED = {
+        bg = { 0.34, 0.06, 0.07, 1 },
+        border = { 0.96, 0.26, 0.26, 1 },
+        hover = { 1.00, 0.45, 0.45, 1 },
+        text = { 1.00, 0.42, 0.42, 1 },
+    },
+    CAL = {
+        bg = { 0.07, 0.18, 0.26, 1 },
+        border = { 0.22, 0.74, 0.97, 1 },
+        hover = { 0.45, 0.86, 1.00, 1 },
+        text = { 0.28, 0.80, 1.00, 1 },
+    },
+    CLOSED = {
+        bg = COLORS.panel,
+        border = COLORS.border,
+        hover = COLORS.cyan,
+        text = COLORS.muted,
+    },
+}
+
+local function classifyBuyTone(deltaPct, buyCode, hitTarget)
+    if hitTarget or buyCode == "BUY" or (type(deltaPct) == "number" and deltaPct <= -10) then
+        return "BARGAIN"
+    elseif buyCode == "WAIT" or (type(deltaPct) == "number" and deltaPct >= 10) then
+        return "OVERPRICED"
+    elseif buyCode == "FLAT" or type(deltaPct) == "number" then
+        return "FAIR"
+    end
+    return "CAL"
+end
+
+local function styleMorphBuyButton(btn, ahOpen, deltaPct, buyCode, hitTarget, isHero, curPrice, medPrice)
+    if not btn then return end
+    if not btn._buyHoverWired then
+        btn._buyHoverWired = true
+        btn:SetScript("OnEnter", function(self)
+            local c = self._buyHoverBorder or COLORS.cyan
+            self:SetBackdropBorderColor(c[1], c[2], c[3], 1)
+        end)
+        btn:SetScript("OnLeave", function(self)
+            local b = self._buyBorder or COLORS.border
+            self:SetBackdropBorderColor(b[1], b[2], b[3], 1)
+        end)
+    end
+    if not ahOpen then
+        local pal = BUY_PALETTE.CLOSED
+        btn._buyBorder = pal.border
+        btn._buyHoverBorder = pal.hover
+        btn:SetBackdropColor(pal.bg[1], pal.bg[2], pal.bg[3], 1)
+        btn:SetBackdropBorderColor(pal.border[1], pal.border[2], pal.border[3], 1)
+        btn._label:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1)
+        if isHero then
+            btn:SetSize(112, 30)
+            btn._label:SetFont(STANDARD_TEXT_FONT, 10, "")
+            btn._label:SetText("Find (AH)")
+            btn._buyTip = {
+                title = "Open Auction House to Buy",
+                r = 0.58, g = 0.64, b = 0.72,
+                line1 = "When you are at the Auction House, this morphs into a color-coded BUY button.",
+                line2 = "Green = bargain below typical · Amber = fair · Red = overpriced (hold off!).",
+            }
+        else
+            btn._label:SetText("Find")
+        end
+        return
+    end
+
+    local tone = classifyBuyTone(deltaPct, buyCode, hitTarget)
+    local pal = BUY_PALETTE[tone] or BUY_PALETTE.CAL
+    btn._buyBorder = pal.border
+    btn._buyHoverBorder = pal.hover
+    btn:SetBackdropColor(pal.bg[1], pal.bg[2], pal.bg[3], 1)
+    btn:SetBackdropBorderColor(pal.border[1], pal.border[2], pal.border[3], 1)
+    btn._label:SetTextColor(pal.text[1], pal.text[2], pal.text[3], 1)
+
+    if isHero then
+        btn:SetSize(112, 30)
+        btn._label:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
+        local pctTag = (type(deltaPct) == "number") and string.format("%+.0f%%", deltaPct) or nil
+        if tone == "BARGAIN" then
+            btn._label:SetText(hitTarget and "BUY (DEAL!)" or (pctTag and ("BUY (" .. pctTag .. ")") or "BUY"))
+        elseif tone == "OVERPRICED" then
+            btn._label:SetText(pctTag and ("BUY (" .. pctTag .. "!)") or "BUY (HIGH!)")
+        elseif tone == "FAIR" then
+            btn._label:SetText(pctTag and ("BUY (" .. pctTag .. ")") or "BUY (FAIR)")
+        else
+            btn._label:SetText("BUY")
+        end
+
+        local priceLine = (curPrice and medPrice)
+            and string.format("Current AH: %s  vs  Typical Median: %s (%s)",
+                AM.Core.FormatGold(curPrice, true), AM.Core.FormatGold(medPrice, true), pctTag or "--")
+            or (curPrice and ("Current AH: " .. AM.Core.FormatGold(curPrice, true)) or "Click to jump straight to this item's Buy screen.")
+
+        if tone == "BARGAIN" then
+            btn._buyTip = {
+                title = "GOOD TIME TO BUY — Click to Open Buy Screen",
+                r = 0.20, g = 0.88, b = 0.56,
+                line1 = priceLine,
+                line2 = "Jumps straight to this item's live Buy pane in Blizzard's Auction House.",
+            }
+        elseif tone == "OVERPRICED" then
+            btn._buyTip = {
+                title = "HOLD OFF — OVERPRICED ABOVE TYPICAL!",
+                r = 0.98, g = 0.32, b = 0.32,
+                line1 = priceLine,
+                line2 = "Red warning: you are paying above normal market value. Click only if you need it now.",
+            }
+        elseif tone == "FAIR" then
+            btn._buyTip = {
+                title = "FAIR PRICE — Click to Open Buy Screen",
+                r = 0.96, g = 0.68, b = 0.14,
+                line1 = priceLine,
+                line2 = "Near typical market median. Click to jump straight to Blizzard's Buy screen.",
+            }
+        else
+            btn._buyTip = {
+                title = "BUY — Open Item in Auction House",
+                r = 0.22, g = 0.74, b = 0.97,
+                line1 = priceLine,
+                line2 = "Still calibrating typical median price. Click to open Blizzard's Buy screen.",
+            }
+        end
+    else
+        btn._label:SetText("Buy")
+    end
+end
+
 local function onMarketFindClick(self)
     local nm = self._itemName
-    if nm and nm ~= "" and AM.Core and AM.Core.SearchAHItem then
+    local id = self._itemID
+    if AM.Core and AM.Core.OpenItemToBuy then
+        local ok, msg = AM.Core.OpenItemToBuy(id, nm)
+        if not ok and msg then
+            print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+        end
+    elseif nm and nm ~= "" and AM.Core and AM.Core.SearchAHItem then
         local ok, msg = AM.Core.SearchAHItem(nm)
         if not ok and msg then
             print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
@@ -913,9 +1177,10 @@ local function onFlipRowEnter(self)
     if d.supplyMult then
         GameTooltip:AddDoubleLine("Supply vs Typical:", string.format("%.2fx normal (overflooded)", d.supplyMult), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
     end
-    GameTooltip:AddDoubleLine("Proven Rebounds:", string.format("%d of %d dips bounced (%d scans · %s)", d.rebounds, d.dips, d.samples, d.confidence), 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+    GameTooltip:AddDoubleLine("Proven Rebounds (bnc):", string.format("%d of %d past dips bounced back (%d scans · %s)", d.rebounds, d.dips, d.samples, d.confidence), 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("Click row to inspect price chart · Click Find at AH to open.", 0.55, 0.65, 0.75, true)
+    GameTooltip:AddLine("FAST/MED/SLOW = how fast listings sell · flood = extra supply pushing price down.", 0.52, 0.62, 0.72, true)
+    GameTooltip:AddLine("Click row to inspect price chart · Click Buy/Find at AH to open.", 0.55, 0.65, 0.75, true)
     GameTooltip:Show()
 end
 
@@ -1137,8 +1402,9 @@ local function refreshMarket(p)
 
             r._deData = d
             r._itemID = d.id
+            r._find._itemID = d.id
             r._find._itemName = d.name
-            r._find:SetActive(ahOpen)
+            styleMorphBuyButton(r._find, ahOpen, -25, "BUY", true, false)
             r:Show()
         end
         p._wlContent:SetHeight(math.max(1, #snipes * (rowH + 4)))
@@ -1179,9 +1445,9 @@ local function refreshMarket(p)
         end
         if p._flipFooter then
             if flipperAirGap then
-                p._flipFooter:SetText("Live commodity air gaps (ignores median). Run Full AH to refresh.")
+                p._flipFooter:SetText("Live price gaps (ignores history). Full AH to refresh.")
             else
-                p._flipFooter:SetText("Ranked by Net Flip ROI (after 5% cut). Click for chart.")
+                p._flipFooter:SetText("Sorted by net Flip ROI (after 5% cut). Click for chart.")
             end
         end
 
@@ -1282,8 +1548,9 @@ local function refreshMarket(p)
 
             r._flipData = d
             r._itemID = d.id
+            r._find._itemID = d.id
             r._find._itemName = d.name
-            r._find:SetActive(ahOpen)
+            styleMorphBuyButton(r._find, ahOpen, -20, "BUY", false, false)
             r:Show()
         end
         p._wlContent:SetHeight(math.max(1, #deals * (rowH + 4)))
@@ -1489,8 +1756,9 @@ local function refreshMarket(p)
             r._badge:SetText(bTxt)
             r._itemID = entry.id
             r._del._itemID = entry.id
+            r._find._itemID = entry.id
             r._find._itemName = entry.name
-            r._find:SetActive(ahOpenNow)
+            styleMorphBuyButton(r._find, ahOpenNow, an.deltaPct, an.buyCode, hitTarget, false)
             r:Show()
         end
         p._wlContent:SetHeight(math.max(1, #wl * 41))
@@ -1525,18 +1793,19 @@ local function refreshMarket(p)
         local curStr = an.current and AM.Core.FormatGold(an.current) or "--"
         local qtyStr = an.supplyCur and (AM.Core.FormatQty(an.supplyCur) .. " listed") or "no scans yet"
         p._itemSub:SetText(string.format("Cheapest AH: %s   ·   %s   ·   ID %d", curStr, qtyStr, state.selectedKey))
+        local effTgt, tgtLbl = AM.Core.GetEffectiveWatchTarget(entry, an.median)
+        local hitDeal = (effTgt and effTgt > 0 and an.current and an.current > 0 and an.current <= effTgt)
+        local ahOpenHero = AM.Scanner and AM.Scanner.GetStatus().ahOpen
         if p._findBtn then
             p._findBtn:Show()
-            p._findBtn:SetActive(AM.Scanner and AM.Scanner.GetStatus().ahOpen)
+            styleMorphBuyButton(p._findBtn, ahOpenHero, an.deltaPct, an.buyCode, hitDeal, true, an.current, an.median)
         end
         if p._alertBtn then
             p._alertBtn:Show()
-            local effTgt, tgtLbl = AM.Core.GetEffectiveWatchTarget(entry, an.median)
             if tgtLbl then
-                local hit = (effTgt and effTgt > 0 and an.current and an.current > 0 and an.current <= effTgt)
-                p._alertBtn._label:SetText((hit and "DEAL <= " or "Alert <= ") .. tgtLbl)
+                p._alertBtn._label:SetText((hitDeal and "DEAL <= " or "Alert <= ") .. tgtLbl)
                 p._alertBtn:SetActive(true)
-                if hit then
+                if hitDeal then
                     p._alertBtn:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
                     p._alertBtn._label:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
                 end

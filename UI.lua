@@ -97,6 +97,40 @@ function UI.HideTooltip()
     GameTooltip:Hide()
 end
 
+function UI.AttachTooltip(frame, tipProvider, anchor)
+    if not frame then return end
+    frame._amTipProvider = tipProvider
+    frame._amTipAnchor = anchor or "ANCHOR_BOTTOMLEFT"
+    if not frame._amTipHooked then
+        frame._amTipHooked = true
+        frame:HookScript("OnEnter", function(self)
+            local p = self._amTipProvider
+            if not p then return end
+            GameTooltip:SetOwner(self, self._amTipAnchor or "ANCHOR_BOTTOMLEFT")
+            if type(p) == "function" then
+                p(self)
+            elseif type(p) == "table" then
+                if p.title then
+                    GameTooltip:AddLine(p.title, 0.22, 0.74, 0.97)
+                end
+                if type(p.lines) == "table" then
+                    for _, line in ipairs(p.lines) do
+                        if type(line) == "table" then
+                            GameTooltip:AddLine(line[1], line[2] or 0.85, line[3] or 0.90, line[4] or 0.95, true)
+                        else
+                            GameTooltip:AddLine(tostring(line), 0.85, 0.90, 0.95, true)
+                        end
+                    end
+                end
+            end
+            GameTooltip:Show()
+        end)
+        frame:HookScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+    end
+end
+
 local function makeButton(parent, label, w, h, onClick)
     local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
     b:SetSize(w, h)
@@ -235,13 +269,19 @@ local function createMainFrame()
     grip:SetFrameLevel(f:GetFrameLevel() + 20)
     local gt = grip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     gt:SetPoint("CENTER")
+    gt:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
     gt:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 0.85)
-    gt:SetText("◢")
-    grip:SetScript("OnEnter", function()
+    gt:SetText("//")
+    grip:SetScript("OnEnter", function(self)
         gt:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+        GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+        GameTooltip:AddLine("Resize Terminal", 0.22, 0.74, 0.97)
+        GameTooltip:AddLine("Drag to resize the window, or use STD/WIDE/MAX in the top-right bar.", 0.85, 0.90, 0.95, true)
+        GameTooltip:Show()
     end)
     grip:SetScript("OnLeave", function()
         gt:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 0.85)
+        GameTooltip:Hide()
     end)
     grip:SetScript("OnMouseDown", function() f:StartSizing("BOTTOMRIGHT") end)
     grip:SetScript("OnMouseUp", function()
@@ -305,6 +345,11 @@ local function createMainFrame()
         UI.Refresh()
     end)
     tipsBtn:SetPoint("RIGHT", sizeBtn, "LEFT", -4, 0)
+    UI.AttachTooltip(tipsBtn, function()
+        local on = AM.settings and AM.settings.showTooltips
+        GameTooltip:AddLine("Item Price Tooltips: " .. (on and "ON" or "OFF"), on and 0.20 or 0.96, on and 0.83 or 0.36, on and 0.60 or 0.36)
+        GameTooltip:AddLine("Adds live AH price, typical median, buy/sell signal, and Disenchant value onto every WoW item tooltip.", 0.85, 0.90, 0.95, true)
+    end)
     f._tipsBtn = tipsBtn
 
     local autoBtn = makeButton(header, "AUTO: ON", 68, 20, function()
@@ -312,12 +357,24 @@ local function createMainFrame()
         UI.Refresh()
     end)
     autoBtn:SetPoint("RIGHT", tipsBtn, "LEFT", -4, 0)
+    UI.AttachTooltip(autoBtn, function()
+        local on = AM.settings and AM.settings.autoScanOnAH
+        GameTooltip:AddLine("Auto-Scan at AH: " .. (on and "ON" or "OFF"), on and 0.20 or 0.96, on and 0.83 or 0.36, on and 0.60 or 0.36)
+        GameTooltip:AddLine("Automatically runs a quick Watchlist price check whenever you open the Auction House.", 0.85, 0.90, 0.95, true)
+    end)
     f._autoBtn = autoBtn
 
     local scanBtn = makeButton(header, "SCAN AH", 66, 20, function()
         AM.Scanner.StartScan(true)
     end)
     scanBtn:SetPoint("RIGHT", autoBtn, "LEFT", -5, 0)
+    UI.AttachTooltip(scanBtn, {
+        title = "Quick Watchlist Scan",
+        lines = {
+            "Scans only the items on your Watchlist (fast, zero cooldown).",
+            "Use this to refresh your tracked items anytime at the Auction House.",
+        },
+    })
     f._scanBtn = scanBtn
 
     local fullBtn = makeButton(header, "FULL AH", 66, 20, function()
@@ -328,7 +385,8 @@ local function createMainFrame()
         self:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
         GameTooltip:AddLine("Full Auction House Snapshot", 0.22, 0.74, 0.97)
-        GameTooltip:AddLine("Indexes every listed item on the realm (15m Blizzard CD).", 0.85, 0.90, 0.95)
+        GameTooltip:AddLine("Downloads every active auction on the realm in one fast burst (15-min Blizzard cooldown).", 0.85, 0.90, 0.95, true)
+        GameTooltip:AddLine("Powers FLIP deals, DE SNIPE, GEAR upgrades, and ANALYTICS.", 0.58, 0.68, 0.78, true)
         GameTooltip:Show()
     end)
     fullBtn:SetScript("OnLeave", function(self)
@@ -351,24 +409,33 @@ local function createMainFrame()
     tabBar:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", -8, -6)
 
     local tabDefs = {
-        { "MARKET",    "MARKET" },
-        { "SELL",      "SELL" },
-        { "GEAR",      "GEAR" },
-        { "ANALYTICS", "ANALYTICS" },
-        { "LEDGER",    "LEDGER" },
-        { "ASSETS",    "ASSETS" },
-        { "ORDERS",    "ORDERS" },
-        { "KEEPERS",   "KEEPERS" },
+        { "MARKET",    "MARKET",    "Market Charts, Watchlist & Deals",
+            "Track item price history, restock consumables, hunt underpriced Flips, and spot Disenchant/Vendor snipes." },
+        { "SELL",      "SELL",      "Safe One-Click Bag Selling",
+            "Lists sellable items from your bags with Floor, Bait, Vendor, and Disenchant safety guards." },
+        { "GEAR",      "GEAR",      "AH Gear Upgrade Finder",
+            "Audits your equipped gear (or any alt's) and finds cheap AH upgrades ranked by stats and value." },
+        { "ANALYTICS", "ANALYTICS", "Realm Economy Explorer",
+            "Browse the entire realm's AH by category, market cap, supply volume, and biggest price movers." },
+        { "LEDGER",    "LEDGER",    "Sales, Flips, Mob EV & Farm Log",
+            "Track account-wide AH cashflow, your personal flip margins, gold/kill per mob, and timed farm sessions." },
+        { "ASSETS",    "ASSETS",    "Account Net Worth & Inventory",
+            "Total empire net worth across all characters (wallet + bags + banks + active AH listings) and DE profit." },
+        { "ORDERS",    "ORDERS",    "Active Auction Monitor",
+            "See all your active auctions across characters and spot which listings are TOP or UNDERCUT." },
+        { "KEEPERS",   "KEEPERS",   "Protected Item Vault",
+            "Lock items you never want sold, auto-mailed, or alerted on (gear, tools, leveling mats)." },
     }
     f._tabBtns = {}
     local prevT = nil
     for _, td in ipairs(tabDefs) do
-        local key, label = td[1], td[2]
+        local key, label, tipTitle, tipDesc = td[1], td[2], td[3], td[4]
         local tb = makeButton(tabBar, label, 74, 22, function()
             state.activeTab = key
             if key == "ORDERS" or key == "ASSETS" then AM.Ledger.QueryOwnedOrders() end
             UI.Refresh()
         end)
+        UI.AttachTooltip(tb, { title = tipTitle, lines = { tipDesc } }, "ANCHOR_BOTTOMRIGHT")
         if not prevT then
             tb:SetPoint("LEFT", tabBar, "LEFT", 0, 0)
         else

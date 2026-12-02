@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.4.1"
+AM.VERSION = "2.5.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -1194,6 +1194,41 @@ function Core.SearchAHItem(itemName)
         if ok then return true, "Searching AH for " .. itemName end
     end
     return false, "Unable to trigger AH search."
+end
+
+-- Jump straight to an item's live Blizzard Auction House Buy screen (100% taint-free).
+-- Falls back cleanly to SearchAHItem if SelectBrowseResult is unavailable on this client.
+function Core.OpenItemToBuy(itemID, itemName)
+    if not AM.Scanner or not AM.Scanner.GetStatus().ahOpen then
+        return false, "Open the Auction House first to buy."
+    end
+    local numID = tonumber(itemID)
+    if numID and numID > 0 and AuctionHouseFrame and AuctionHouseFrame:IsShown()
+        and C_AuctionHouse and C_AuctionHouse.MakeItemKey
+        and AuctionHouseFrame.SelectBrowseResult then
+        local jumped = false
+        local ok = pcall(function()
+            local itemKey = C_AuctionHouse.MakeItemKey(numID)
+            if not itemKey then return end
+            AuctionHouseFrame:SelectBrowseResult({
+                itemKey = itemKey,
+                totalQuantity = 1,
+                minPrice = 0,
+            })
+            local mode = AuctionHouseFrame.GetDisplayMode and AuctionHouseFrame:GetDisplayMode()
+            local dm = AuctionHouseFrameDisplayMode
+            if dm and (mode == dm.CommoditiesBuy or mode == dm.ItemBuy) then
+                jumped = true
+            end
+        end)
+        if ok and jumped then
+            return true, "Opened Buy screen for " .. tostring(itemName or ("Item #" .. numID))
+        end
+    end
+    if itemName and itemName ~= "" then
+        return Core.SearchAHItem(itemName)
+    end
+    return false, "Unable to open item in Auction House."
 end
 
 -- =========================================================================
