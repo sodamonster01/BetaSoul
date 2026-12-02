@@ -15,8 +15,38 @@ local seenSlotCount = 0
 
 local lastCastTarget = nil
 local lastCastTime = 0
+local lastFishingPoolName = nil
+local lastFishingPoolTime = 0
+local lastFishingPoolPinT = 0
+local lastFishingPoolPinName = nil
 local activeSession = nil
 local lootWindowCaptured = false
+
+local function isFishingPoolName(name)
+    if type(name) ~= "string" or name == "" then return false end
+    local low = name:lower()
+    if low:find("chest", 1, true) or low:find("footlocker", 1, true) or low:find("crate", 1, true) or low:find("lockbox", 1, true) then
+        return false
+    end
+    return low:find("school", 1, true) ~= nil
+        or low:find("swarm", 1, true) ~= nil
+        or low:find("wreckage", 1, true) ~= nil
+        or low:find("debris", 1, true) ~= nil
+        or low:find("flotsam", 1, true) ~= nil
+        or low:find("elemental water", 1, true) ~= nil
+        or low:find("oil spill", 1, true) ~= nil
+        or low:find("shoal", 1, true) ~= nil
+        or low:find("pool", 1, true) ~= nil
+end
+
+local function hashFishingPoolID(poolName)
+    local h = 5381
+    local s = tostring(poolName or ""):lower()
+    for i = 1, #s do
+        h = (h * 33 + s:byte(i)) % 2000000
+    end
+    return -(100000 + h)
+end
 
 local function isSecret(v)
     return issecretvalue and issecretvalue(v)
@@ -120,7 +150,10 @@ local function ensureNodeRec(objID, fallbackName)
     return rec
 end
 
-local function getRecentNodeName()
+local function getRecentNodeName(isFishing)
+    if isFishing and lastFishingPoolName and (time() - lastFishingPoolTime) <= 45 then
+        return lastFishingPoolName
+    end
     if lastCastTarget and (time() - lastCastTime) <= 10 then
         return lastCastTarget
     end
@@ -154,8 +187,59 @@ local function captureLootWindow()
 
     local touchedAny = false
     local tappedNodeThisOpen = {}
+    local isFishing = false
+    if IsFishingLoot then
+        local okF, fRes = pcall(IsFishingLoot)
+        if okF and fRes then isFishing = true end
+    end
     local MONEY_TYPE = (Enum and Enum.LootSlotType and Enum.LootSlotType.Money) or LOOT_SLOT_MONEY or 2
     local ITEM_TYPE  = (Enum and Enum.LootSlotType and Enum.LootSlotType.Item) or LOOT_SLOT_ITEM or 1
+
+    -- Fishing pools in Classic/Forever often return empty GetLootSourceInfo; capture named pools hovered within 45s
+    if isFishing and lastFishingPoolName and (time() - lastFishingPoolTime) <= 45 then
+        local poolName = lastFishingPoolName
+        local poolObjID = hashFishingPoolID(poolName)
+        local rec = ensureNodeRec(poolObjID, poolName)
+        if rec then
+            local now = time()
+            local isNewPool = (lastFishingPoolPinName ~= poolName) or ((now - lastFishingPoolPinT) > 90)
+            if isNewPool then
+                rec.veins = (rec.veins or 0) + 1
+                lastFishingPoolPinName = poolName
+                if activeSession then activeSession.veins = activeSession.veins + 1 end
+            end
+            lastFishingPoolPinT = now
+            rec.taps = (rec.taps or 0) + 1
+            for slot = 1, num do
+                local slotType = GetLootSlotType and GetLootSlotType(slot)
+                if slotType == ITEM_TYPE then
+                    local _, lootName, lootQty = nil, nil, 1
+                    if GetLootSlotInfo then _, lootName, lootQty = GetLootSlotInfo(slot) end
+                    lootQty = (lootQty and lootQty > 0) and lootQty or 1
+                    local link = GetLootSlotLink and GetLootSlotLink(slot)
+                    local itemID = (not isSecret(link)) and link and tonumber(link:match("item:(%d+)"))
+                    if itemID and itemID > 0 then
+                        if AM.Core and AM.Core.CacheItemMeta then
+                            AM.Core.CacheItemMeta(itemID, (not isSecret(lootName)) and lootName or nil)
+                        end
+                        rec.drops[itemID] = (rec.drops[itemID] or 0) + lootQty
+                        if activeSession then
+                            activeSession.drops[itemID] = (activeSession.drops[itemID] or 0) + lootQty
+                        end
+                        if AM.NodeMap and AM.NodeMap.RecordPin then
+                            AM.NodeMap.RecordPin(poolName, isNewPool, itemID, lootQty)
+                            isNewPool = false
+                        end
+                        touchedAny = true
+                    end
+                end
+            end
+            if touchedAny then
+                AM.Notify("MOB_LOOT_UPDATED")
+            end
+            return
+        end
+    end
 
     for slot = 1, num do
         local slotType = GetLootSlotType and GetLootSlotType(slot)
@@ -236,7 +320,7 @@ local function captureLootWindow()
                 end
             elseif kind == "NODE" and objID then
                 -- Mining veins can be tapped multiple times; dedupe per open window via tappedNodeThisOpen + tap counter
-                local rec = ensureNodeRec(objID, getRecentNodeName())
+                local rec = ensureNodeRec(objID, getRecentNodeName(isFishing))
                 if rec then
                     local isNewVein = false
                     if not seenNodes[src.guid] then
@@ -660,6 +744,18 @@ mlFrame:SetScript("OnEvent", function(_, event, unit, target)
         if okG and okN and g and n then rememberGuidName(g, n) end
     end
 end)
+
+if GameTooltip and GameTooltip.HookScript then
+    pcall(GameTooltip.HookScript, GameTooltip, "OnShow", function()
+        if InCombatLockdown and InCombatLockdown() then return end
+        if not (GameTooltipTextLeft1 and GameTooltipTextLeft1.GetText) then return end
+        local ok, txt = pcall(GameTooltipTextLeft1.GetText, GameTooltipTextLeft1)
+        if ok and (not isSecret(txt)) and type(txt) == "string" and isFishingPoolName(txt) then
+            lastFishingPoolName = txt
+            lastFishingPoolTime = time()
+        end
+    end)
+end
 
 function MobLoot.DeleteMob(npcID)
     if not AM.region or type(AM.region.mobLoot) ~= "table" or not npcID then return false end

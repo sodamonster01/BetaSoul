@@ -24,6 +24,12 @@ local function classifyNodeStyle(nodeName)
     local low = tostring(nodeName or ""):lower()
     if low:find("chest", 1, true) or low:find("footlocker", 1, true) or low:find("crate", 1, true) or low:find("trunk", 1, true) or low:find("lockbox", 1, true) then
         return nil
+    elseif low:find("wreckage", 1, true) or low:find("debris", 1, true) or low:find("flotsam", 1, true) then
+        return "FISH", "Wr", { 0.14, 0.72, 0.88, 0.96 }, { 0.04, 0.22, 0.28, 1 }, 2
+    elseif low:find("elemental water", 1, true) or low:find("oil spill", 1, true) then
+        return "FISH", "Ew", { 0.28, 0.84, 0.98, 0.96 }, { 0.06, 0.24, 0.34, 1 }, 2
+    elseif low:find("school", 1, true) or low:find("swarm", 1, true) or low:find("shoal", 1, true) or low:find("fishing", 1, true) or low:find("pool", 1, true) then
+        return "FISH", "Fi", { 0.12, 0.68, 0.95, 0.96 }, { 0.03, 0.18, 0.30, 1 }, 1
     elseif low:find("pyrite", 1, true) then
         return "ORE", "Py", { 0.98, 0.72, 0.15, 0.96 }, { 0.30, 0.18, 0.02, 1 }, 9
     elseif low:find("dark iron", 1, true) then
@@ -108,7 +114,7 @@ local function ensureNodeMapFrames()
     if not nodeMapToolbar then
         local host = WorldMapFrame.ScrollContainer or WorldMapFrame
         local bar = CreateFrame("Frame", "AzMetNodeMapToolbar", host, "BackdropTemplate")
-        bar:SetSize(336, 24)
+        bar:SetSize(376, 24)
         bar:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -10, 10)
         bar:SetFrameStrata("HIGH")
         bar:SetFrameLevel(200)
@@ -122,10 +128,11 @@ local function ensureNodeMapFrames()
         lbl:SetText("AM NODES:")
 
         local modes = {
-            { key = "ALL",  label = "ALL",  w = 32 },
-            { key = "ORE",  label = "ORE",  w = 32 },
-            { key = "HERB", label = "HERB", w = 38 },
-            { key = "OFF",  label = "OFF",  w = 30 },
+            { key = "ALL",  label = "ALL",  w = 30 },
+            { key = "ORE",  label = "ORE",  w = 30 },
+            { key = "HERB", label = "HERB", w = 36 },
+            { key = "FISH", label = "FISH", w = 34 },
+            { key = "OFF",  label = "OFF",  w = 28 },
         }
         bar._btns = {}
         local prev = lbl
@@ -198,7 +205,8 @@ function NodeMap.Refresh()
 
     local function matchesMode(pin)
         if mode == "ALL" then return true end
-        return pin.cat == mode
+        local dynCat = classifyNodeStyle(pin.name) or pin.cat
+        return dynCat == mode
     end
 
     local allByMap = {}
@@ -269,7 +277,10 @@ function NodeMap.Refresh()
 
                 local ev = AM.MobLoot and AM.MobLoot.EvaluateNodeByName and AM.MobLoot.EvaluateNodeByName(pinData.name)
                 if ev and ev.evPerVein and ev.evPerVein > 0 then
-                    GameTooltip:AddDoubleLine("Avg Vein Value:", "~" .. AM.Core.FormatGoldColored(ev.evPerVein, true) .. " / vein",
+                    local catNow = classifyNodeStyle(pinData.name) or pinData.cat
+                    local unitLbl = (catNow == "FISH") and "pool" or ((catNow == "HERB") and "herb" or "vein")
+                    local titleLbl = (catNow == "FISH") and "Avg Pool Value:" or ((catNow == "HERB") and "Avg Herb Value:" or "Avg Vein Value:")
+                    GameTooltip:AddDoubleLine(titleLbl, "~" .. AM.Core.FormatGoldColored(ev.evPerVein, true) .. " / " .. unitLbl,
                         0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
                 end
 
@@ -348,7 +359,7 @@ function NodeMap.Refresh()
                                 col[1], col[2], col[3], 0.85, 0.90, 0.95)
                         end
                         GameTooltip:AddLine(" ")
-                        GameTooltip:AddLine("Click to zoom in and view exact ore/herb locations.", 0.50, 0.58, 0.68, true)
+                        GameTooltip:AddLine("Click to zoom in and view exact ore/herb/fishing locations.", 0.50, 0.58, 0.68, true)
                         GameTooltip:Show()
                     end)
                     bub:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -452,13 +463,14 @@ function NodeMap.TogglePreview()
     local clamp = function(v) return math.max(0.08, math.min(0.92, v)) end
     nodePreviewPins = {
         [mapID] = {
-            { x = clamp(px + 0.03), y = clamp(py + 0.02), cat = "ORE", name = "Iron Deposit",    zone = z, veins = 3, nodes = { ["Iron Deposit"] = 3 }, drops = { [2772] = 7, [2838] = 4 }, lastT = now - 180, isPreview = true },
-            { x = clamp(px - 0.04), y = clamp(py - 0.02), cat = "ORE", name = "Gold Vein",       zone = z, veins = 2, nodes = { ["Iron Deposit"] = 1, ["Gold Vein"] = 1 }, drops = { [2776] = 3, [2772] = 2 }, lastT = now - 600, isPreview = true },
-            { x = clamp(px + 0.06), y = clamp(py - 0.04), cat = "ORE", name = "Silver Vein",     zone = z, veins = 1, nodes = { ["Silver Vein"] = 1 }, drops = { [2775] = 2 }, lastT = now - 900, isPreview = true },
-            { x = clamp(px - 0.02), y = clamp(py + 0.05), cat = "ORE", name = "Mithril Deposit", zone = z, veins = 2, nodes = { ["Mithril Deposit"] = 2 }, drops = { [3858] = 5, [7912] = 3 }, lastT = now - 1200, isPreview = true },
+            { x = clamp(px + 0.03), y = clamp(py + 0.02), cat = "ORE",  name = "Iron Deposit",           zone = z, veins = 3, nodes = { ["Iron Deposit"] = 3 }, drops = { [2772] = 7, [2838] = 4 }, lastT = now - 180, isPreview = true },
+            { x = clamp(px - 0.04), y = clamp(py - 0.02), cat = "ORE",  name = "Gold Vein",              zone = z, veins = 2, nodes = { ["Iron Deposit"] = 1, ["Gold Vein"] = 1 }, drops = { [2776] = 3, [2772] = 2 }, lastT = now - 600, isPreview = true },
+            { x = clamp(px + 0.06), y = clamp(py - 0.04), cat = "HERB", name = "Fadeleaf",               zone = z, veins = 2, nodes = { ["Fadeleaf"] = 2 }, drops = { [3818] = 4 }, lastT = now - 900, isPreview = true },
+            { x = clamp(px - 0.02), y = clamp(py + 0.05), cat = "FISH", name = "Oily Blackmouth School", zone = z, veins = 2, nodes = { ["Oily Blackmouth School"] = 2 }, drops = { [6358] = 6 }, lastT = now - 1200, isPreview = true },
+            { x = clamp(px + 0.05), y = clamp(py + 0.06), cat = "FISH", name = "Floating Wreckage",      zone = z, veins = 1, nodes = { ["Floating Wreckage"] = 1 }, drops = { [21113] = 2 }, lastT = now - 1500, isPreview = true },
         },
     }
-    print("|cff38bdf8[Azeroth Meteorology]|r Node map preview ON — press M to inspect ore pins (Fe / Au / Ag / Mi)! Run /am nodetest again to clear.")
+    print("|cff38bdf8[Azeroth Meteorology]|r Node map preview ON — press M to inspect Ore (Fe/Au), Herb (H) & Fishing Pool (Fi/Wr) pins! Run /am nodetest again to clear.")
     NodeMap.Refresh()
 end
 
