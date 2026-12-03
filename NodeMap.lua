@@ -168,6 +168,90 @@ local function ensureNodeMapFrames()
     return true
 end
 
+local function hideNodeTooltip()
+    GameTooltip:Hide()
+end
+
+local function onNodePinEnter(self)
+    local pinData = self._pinData
+    if not pinData then return end
+    local fillCol = self._fillCol or { 0.42, 0.65, 0.96, 0.96 }
+    local viewedName = self._viewedName or ""
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(tostring(pinData.name or "Node") .. (pinData.isPreview and " (Preview)" or ""), fillCol[1], fillCol[2], fillCol[3])
+    GameTooltip:AddDoubleLine("Location:", string.format("%s (%.1f, %.1f)", tostring(pinData.zone ~= "" and pinData.zone or viewedName), (pinData.x or 0) * 100, (pinData.y or 0) * 100),
+        0.75, 0.82, 0.90, 0.85, 0.90, 0.95)
+    GameTooltip:AddDoubleLine("Harvested Here:", string.format("%dx · %s", pinData.veins or 1, formatNodeAgo(pinData.lastT)),
+        0.75, 0.82, 0.90, 0.58, 0.64, 0.72)
+
+    if type(pinData.nodes) == "table" then
+        local nParts = {}
+        for nName, cnt in pairs(pinData.nodes) do
+            table.insert(nParts, string.format("%s (%dx)", nName, cnt))
+        end
+        if #nParts > 1 then
+            table.sort(nParts)
+            GameTooltip:AddLine("Spawn Types Here: " .. table.concat(nParts, ", "), 0.96, 0.80, 0.25, true)
+        end
+    end
+
+    local ev = AM.MobLoot and AM.MobLoot.EvaluateNodeByName and AM.MobLoot.EvaluateNodeByName(pinData.name)
+    if ev and ev.evPerVein and ev.evPerVein > 0 then
+        local catNow = classifyNodeStyle(pinData.name) or pinData.cat
+        local unitLbl = (catNow == "FISH") and "pool" or ((catNow == "HERB") and "herb" or "vein")
+        local titleLbl = (catNow == "FISH") and "Avg Pool Value:" or ((catNow == "HERB") and "Avg Herb Value:" or "Avg Vein Value:")
+        GameTooltip:AddDoubleLine(titleLbl, "~" .. AM.Core.FormatGoldColored(ev.evPerVein, true) .. " / " .. unitLbl,
+            0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+    end
+
+    if type(pinData.drops) == "table" and next(pinData.drops) ~= nil then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Loot Pulled at This Spot:", 0.58, 0.64, 0.72)
+        local dRows = {}
+        for itemID, qty in pairs(pinData.drops) do
+            local nm = (AM.Core.GetCachedItemBasic and AM.Core.GetCachedItemBasic(itemID)) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID)
+            table.insert(dRows, { name = nm, qty = qty })
+        end
+        table.sort(dRows, function(a, b) return a.qty > b.qty end)
+        for i = 1, math.min(6, #dRows) do
+            GameTooltip:AddDoubleLine("  " .. dRows[i].name, "x" .. tostring(dRows[i].qty),
+                0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+        end
+    end
+    GameTooltip:Show()
+end
+
+local function onNodeBubbleEnter(self)
+    local list = self._bubList
+    if not list then return end
+    local zName = self._bubZone or "Zone"
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(zName .. " — Mapped Nodes (" .. tostring(#list) .. ")", 0.22, 0.74, 0.97)
+    local tally = {}
+    for _, pd in ipairs(list) do
+        local nm = pd.name or "Node"
+        tally[nm] = (tally[nm] or 0) + 1
+    end
+    local rows = {}
+    for nm, cnt in pairs(tally) do table.insert(rows, { name = nm, count = cnt }) end
+    table.sort(rows, function(a, b) return a.count > b.count end)
+    for _, row in ipairs(rows) do
+        local _, _, col = classifyNodeStyle(row.name)
+        col = col or { 0.68, 0.76, 0.86, 1 }
+        GameTooltip:AddDoubleLine("  " .. row.name, tostring(row.count) .. " spots",
+            col[1], col[2], col[3], 0.85, 0.90, 0.95)
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Click to zoom in and view exact ore/herb/fishing locations.", 0.50, 0.58, 0.68, true)
+    GameTooltip:Show()
+end
+
+local function onNodeBubbleClick(self)
+    if self._zMapID and WorldMapFrame and WorldMapFrame.SetMapID then
+        pcall(WorldMapFrame.SetMapID, WorldMapFrame, self._zMapID)
+    end
+end
+
 function NodeMap.Refresh()
     if not AM.region or not WorldMapFrame or not WorldMapFrame:IsShown() then return end
     if not ensureNodeMapFrames() then return end
@@ -243,6 +327,8 @@ function NodeMap.Refresh()
                 sym:SetPoint("CENTER", 0, 0)
                 sym:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
                 p._sym = sym
+                p:SetScript("OnEnter", onNodePinEnter)
+                p:SetScript("OnLeave", hideNodeTooltip)
                 nodeMapPins[idx] = p
             end
 
@@ -255,52 +341,9 @@ function NodeMap.Refresh()
             styleNodeBox(p, fillCol, { 0.04, 0.06, 0.09, 1 })
             p._sym:SetTextColor(1, 1, 1, 1)
             p._sym:SetText(symTxt)
-
-            p:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:AddLine(tostring(pinData.name or "Node") .. (pinData.isPreview and " (Preview)" or ""), fillCol[1], fillCol[2], fillCol[3])
-                GameTooltip:AddDoubleLine("Location:", string.format("%s (%.1f, %.1f)", tostring(pinData.zone ~= "" and pinData.zone or viewedName), (pinData.x or 0) * 100, (pinData.y or 0) * 100),
-                    0.75, 0.82, 0.90, 0.85, 0.90, 0.95)
-                GameTooltip:AddDoubleLine("Harvested Here:", string.format("%dx · %s", pinData.veins or 1, formatNodeAgo(pinData.lastT)),
-                    0.75, 0.82, 0.90, 0.58, 0.64, 0.72)
-
-                if type(pinData.nodes) == "table" then
-                    local nParts = {}
-                    for nName, cnt in pairs(pinData.nodes) do
-                        table.insert(nParts, string.format("%s (%dx)", nName, cnt))
-                    end
-                    if #nParts > 1 then
-                        table.sort(nParts)
-                        GameTooltip:AddLine("Spawn Types Here: " .. table.concat(nParts, ", "), 0.96, 0.80, 0.25, true)
-                    end
-                end
-
-                local ev = AM.MobLoot and AM.MobLoot.EvaluateNodeByName and AM.MobLoot.EvaluateNodeByName(pinData.name)
-                if ev and ev.evPerVein and ev.evPerVein > 0 then
-                    local catNow = classifyNodeStyle(pinData.name) or pinData.cat
-                    local unitLbl = (catNow == "FISH") and "pool" or ((catNow == "HERB") and "herb" or "vein")
-                    local titleLbl = (catNow == "FISH") and "Avg Pool Value:" or ((catNow == "HERB") and "Avg Herb Value:" or "Avg Vein Value:")
-                    GameTooltip:AddDoubleLine(titleLbl, "~" .. AM.Core.FormatGoldColored(ev.evPerVein, true) .. " / " .. unitLbl,
-                        0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
-                end
-
-                if type(pinData.drops) == "table" and next(pinData.drops) ~= nil then
-                    GameTooltip:AddLine(" ")
-                    GameTooltip:AddLine("Loot Pulled at This Spot:", 0.58, 0.64, 0.72)
-                    local dRows = {}
-                    for itemID, qty in pairs(pinData.drops) do
-                        local nm = (AM.Core.GetCachedItemBasic and AM.Core.GetCachedItemBasic(itemID)) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID)
-                        table.insert(dRows, { name = nm, qty = qty })
-                    end
-                    table.sort(dRows, function(a, b) return a.qty > b.qty end)
-                    for i = 1, math.min(6, #dRows) do
-                        GameTooltip:AddDoubleLine("  " .. dRows[i].name, "x" .. tostring(dRows[i].qty),
-                            0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
-                    end
-                end
-                GameTooltip:Show()
-            end)
-            p:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            p._pinData = pinData
+            p._fillCol = fillCol
+            p._viewedName = viewedName
             p:Show()
         end
 
@@ -331,6 +374,9 @@ function NodeMap.Refresh()
                         txt:SetPoint("CENTER")
                         txt:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
                         bub._txt = txt
+                        bub:SetScript("OnEnter", onNodeBubbleEnter)
+                        bub:SetScript("OnLeave", hideNodeTooltip)
+                        bub:SetScript("OnClick", onNodeBubbleClick)
                         nodeMapBubbles[bIdx] = bub
                     end
                     bub:ClearAllPoints()
@@ -341,33 +387,9 @@ function NodeMap.Refresh()
                     bub._txt:SetText(tostring(#list) .. "N")
 
                     local zName = (list[1] and list[1].zone ~= "") and list[1].zone or ("Map #" .. zMapID)
-                    bub:SetScript("OnEnter", function(self)
-                        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                        GameTooltip:AddLine(zName .. " — Mapped Nodes (" .. tostring(#list) .. ")", 0.22, 0.74, 0.97)
-                        local tally = {}
-                        for _, pd in ipairs(list) do
-                            local nm = pd.name or "Node"
-                            tally[nm] = (tally[nm] or 0) + 1
-                        end
-                        local rows = {}
-                        for nm, cnt in pairs(tally) do table.insert(rows, { name = nm, count = cnt }) end
-                        table.sort(rows, function(a, b) return a.count > b.count end)
-                        for _, row in ipairs(rows) do
-                            local _, _, col = classifyNodeStyle(row.name)
-                            col = col or { 0.68, 0.76, 0.86, 1 }
-                            GameTooltip:AddDoubleLine("  " .. row.name, tostring(row.count) .. " spots",
-                                col[1], col[2], col[3], 0.85, 0.90, 0.95)
-                        end
-                        GameTooltip:AddLine(" ")
-                        GameTooltip:AddLine("Click to zoom in and view exact ore/herb/fishing locations.", 0.50, 0.58, 0.68, true)
-                        GameTooltip:Show()
-                    end)
-                    bub:SetScript("OnLeave", function() GameTooltip:Hide() end)
-                    bub:SetScript("OnClick", function()
-                        if WorldMapFrame and WorldMapFrame.SetMapID then
-                            pcall(WorldMapFrame.SetMapID, WorldMapFrame, zMapID)
-                        end
-                    end)
+                    bub._bubList = list
+                    bub._bubZone = zName
+                    bub._zMapID = zMapID
                     bub:Show()
                 end
             end

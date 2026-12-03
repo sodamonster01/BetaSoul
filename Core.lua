@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.6.2"
+AM.VERSION = "2.7.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -1008,6 +1008,50 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         if AM.NodeMap and AM.NodeMap.TogglePreview then
             AM.NodeMap.TogglePreview()
         end
+    elseif cmd == "de" or cmd == "disenchant" then
+        local q = (rest or ""):lower():match("^%s*(.-)%s*$") or ""
+        local matID = nil
+        if q ~= "" and AM.Stats and type(AM.Stats.DE_MAT_NAMES) == "table" then
+            local directID = Core.ParseItemID(rest)
+            if directID and AM.Stats.DE_MAT_NAMES[directID] then
+                matID = directID
+            else
+                -- Deterministic search order: DE_MAT_GROUPS (dusts -> essences -> shards, as listed),
+                -- then any leftover DE_MAT_NAMES ids in ascending order
+                local ordered, seen = {}, {}
+                for _, grp in ipairs(AM.Stats.DE_MAT_GROUPS or {}) do
+                    for _, it in ipairs(grp.items or {}) do
+                        if it.id and not seen[it.id] then
+                            seen[it.id] = true
+                            table.insert(ordered, { id = it.id, name = AM.Stats.DE_MAT_NAMES[it.id] or it.name or "" })
+                        end
+                    end
+                end
+                local extra = {}
+                for id in pairs(AM.Stats.DE_MAT_NAMES) do
+                    if not seen[id] then table.insert(extra, id) end
+                end
+                table.sort(extra)
+                for _, id in ipairs(extra) do
+                    table.insert(ordered, { id = id, name = AM.Stats.DE_MAT_NAMES[id] })
+                end
+                for _, e in ipairs(ordered) do
+                    if type(e.name) == "string" and e.name:lower() == q then matID = e.id; break end
+                end
+                if not matID then
+                    for _, e in ipairs(ordered) do
+                        if type(e.name) == "string" and e.name:lower():find(q, 1, true) then matID = e.id; break end
+                    end
+                end
+            end
+            if not matID then
+                print("|cff38bdf8[Azeroth Meteorology]|r Unknown enchanting material '" .. tostring(rest) .. "'. Try: soul dust, vision dust, lesser mystic, small radiant.")
+                return
+            end
+        end
+        if AM.UI and AM.UI.OpenDeMat then
+            AM.UI.OpenDeMat(matID)
+        end
     elseif cmd == "forget" then
         if AM.Ledger and AM.Ledger.ForgetCharacter then
             local _, info = AM.Ledger.ForgetCharacter(rest)
@@ -1016,6 +1060,7 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
     elseif cmd == "help" then
         print("|cff38bdf8[Azeroth Meteorology]|r Commands:")
         print("  /am — toggle market observatory window")
+        print("  /am de [mat name] — open DE Snipe (or source a specific mat like '/am de soul dust')")
         print("  /am gear — open Gear Upgrade Finder")
         print("  /am keep [itemLink] — open Keepers or lock/unlock an item")
         print("  /am farm — start or stop & save a Farm G/hr session")

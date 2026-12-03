@@ -761,7 +761,7 @@ function MobLoot.DeleteMob(npcID)
     if not AM.region or type(AM.region.mobLoot) ~= "table" or not npcID then return false end
     if AM.region.mobLoot[npcID] then
         AM.region.mobLoot[npcID] = nil
-        AM.Publish("MOB_LOOT_UPDATED")
+        AM.Notify("MOB_LOOT_UPDATED")
         return true
     end
     return false
@@ -790,7 +790,7 @@ function MobLoot.PruneUncalibratedMobs(minKills)
         end
     end
     if removed > 0 then
-        AM.Publish("MOB_LOOT_UPDATED")
+        AM.Notify("MOB_LOOT_UPDATED")
     end
     return removed
 end
@@ -799,7 +799,7 @@ function MobLoot.DeleteNode(objID)
     if not AM.region or type(AM.region.nodeLoot) ~= "table" or not objID then return false end
     if AM.region.nodeLoot[objID] then
         AM.region.nodeLoot[objID] = nil
-        AM.Publish("MOB_LOOT_UPDATED")
+        AM.Notify("MOB_LOOT_UPDATED")
         return true
     end
     return false
@@ -810,7 +810,7 @@ function MobLoot.DeleteFarmSession(idx)
     idx = tonumber(idx)
     if idx and idx >= 1 and idx <= #AM.region.farmSessions then
         table.remove(AM.region.farmSessions, idx)
-        AM.Publish("MOB_LOOT_UPDATED")
+        AM.Notify("MOB_LOOT_UPDATED")
         return true
     end
     return false

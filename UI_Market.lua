@@ -14,7 +14,122 @@ local flipperFloodOnly = true
 local flipperCacheKey = nil
 local deSnipeMinRoi = 10
 local deSnipeIncludeVendor = true
+local deSnipeTargetMat = nil       -- nil = All DE/Vendor profit snipes, or mat itemID (e.g. 11083 Soul Dust)
+local deSnipeMatAhPrice = nil
 local deSnipeCacheKey = nil
+local deMatPicker = nil
+local marketPanel = nil            -- set in buildMarketTab (lets module-level helpers reach p._wlScroll)
+
+local function resetMarketSideScroll()
+    local sc = marketPanel and marketPanel._wlScroll
+    if sc and sc.SetVerticalScroll then sc:SetVerticalScroll(0) end
+end
+
+local function selectDeTargetMat(matID)
+    deSnipeTargetMat = matID
+    state.deSnipeCache = nil
+    deSnipeCacheKey = nil
+    if deMatPicker then deMatPicker:Hide() end
+    resetMarketSideScroll()
+    UI.Refresh()
+end
+
+function UI.OpenDeMat(matID)
+    state.activeTab = "MARKET"
+    state.marketSideMode = "DESNIPE"
+    deSnipeTargetMat = matID
+    state.deSnipeCache = nil
+    deSnipeCacheKey = nil
+    if deMatPicker then deMatPicker:Hide() end
+    resetMarketSideScroll()
+    UI.OpenTab("MARKET")
+end
+
+local function onDeMatOptionClick(self)
+    selectDeTargetMat(self._matID)
+end
+
+local function toggleDeMatPicker(anchorBtn)
+    if not UI.GetMainFrame() then return end
+    if deMatPicker and deMatPicker:IsShown() then
+        deMatPicker:Hide()
+        return
+    end
+    if not deMatPicker then
+        local mf = CreateFrame("Frame", "AMDeMatPicker", UI.GetMainFrame(), "BackdropTemplate")
+        mf:SetSize(468, 286)
+        mf:SetFrameStrata("DIALOG")
+        mf:SetToplevel(true)
+        mf:EnableMouse(true)
+        styleBox(mf, COLORS.bg, { 0.85, 0.27, 0.94, 1 })
+
+        local title = mf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOPLEFT", 10, -8)
+        title:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+        title:SetTextColor(0.85, 0.27, 0.94, 1)
+        title:SetText("SOURCE ENCHANTING MAT (CHEAPER VIA DE THAN DIRECT AH)")
+
+        local closeB = makeButton(mf, "×", 20, 18, function() mf:Hide() end)
+        closeB:SetPoint("TOPRIGHT", -6, -6)
+
+        local allB = makeButton(mf, "ALL (PROFIT SNIPES)", 130, 20, function() selectDeTargetMat(nil) end)
+        allB:SetPoint("TOPLEFT", 10, -28)
+        allB._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+        mf._allBtn = allB
+
+        local hint = mf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        hint:SetPoint("LEFT", allB, "RIGHT", 8, 0)
+        hint:SetFont(STANDARD_TEXT_FONT, 9, "")
+        hint:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+        hint:SetText("Click any mat to find AH greens/blues cheaper than buying it direct")
+
+        mf._optBtns = {}
+        local groups = (AM.Stats and AM.Stats.DE_MAT_GROUPS) or {}
+        local colW = 146
+        for gIdx, grp in ipairs(groups) do
+            local xOff = 10 + (gIdx - 1) * (colW + 6)
+            local hdr = mf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            hdr:SetPoint("TOPLEFT", xOff + 2, -54)
+            hdr:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
+            hdr:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+            hdr:SetText(grp.title)
+
+            for rIdx, item in ipairs(grp.items) do
+                local b = makeButton(mf, item.short, colW, 20, onDeMatOptionClick)
+                b:SetPoint("TOPLEFT", xOff, -68 - (rIdx - 1) * 21)
+                b._label:ClearAllPoints()
+                b._label:SetPoint("LEFT", 6, 0)
+                b._label:SetJustifyH("LEFT")
+                b._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+                local pLbl = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                pLbl:SetPoint("RIGHT", -5, 0)
+                pLbl:SetJustifyH("RIGHT")
+                pLbl:SetFont(STANDARD_TEXT_FONT, 8, "")
+                pLbl:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                b._priceLbl = pLbl
+                b._matID = item.id
+                b._matName = item.name
+                b._matShort = item.short
+                table.insert(mf._optBtns, b)
+            end
+        end
+        deMatPicker = mf
+    end
+
+    deMatPicker:ClearAllPoints()
+    if anchorBtn then
+        deMatPicker:SetPoint("TOPLEFT", anchorBtn, "BOTTOMLEFT", 0, -4)
+    else
+        deMatPicker:SetPoint("CENTER", UI.GetMainFrame(), "CENTER", 0, 20)
+    end
+    deMatPicker._allBtn:SetActive(deSnipeTargetMat == nil)
+    for _, b in ipairs(deMatPicker._optBtns) do
+        b:SetActive(deSnipeTargetMat == b._matID)
+        local p = AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(b._matID)
+        b._priceLbl:SetText((p and p > 0) and AM.Core.FormatGold(p, true) or "--")
+    end
+    deMatPicker:Show()
+end
 
 -- Bag commodity picker modal (for adding to Market watchlist)
 local function toggleBagPicker()
@@ -117,6 +232,11 @@ end
 local function buildMarketTab(parent)
     local p = CreateFrame("Frame", nil, parent)
     p:SetAllPoints(parent)
+    marketPanel = p
+    -- Main-tab switches hide this panel; the DE mat picker is parented to the main frame, so close it too
+    p:HookScript("OnHide", function()
+        if deMatPicker then deMatPicker:Hide() end
+    end)
 
     -- Top Actionable Weather Strip (Cross-character held spikes + Watchlist buy dips)
     local weatherBar = CreateFrame("Button", nil, p, "BackdropTemplate")
@@ -477,7 +597,25 @@ local function buildMarketTab(parent)
     deRow:SetPoint("TOPLEFT", modeRow, "BOTTOMLEFT", 0, -4)
     deRow:SetPoint("TOPRIGHT", modeRow, "BOTTOMRIGHT", 0, -4)
     deRow:Hide()
-    local deRoiBtn = makeButton(deRow, "ROI 10%+", 62, 20, function()
+    local deMatBtn = makeButton(deRow, "MAT: ALL", 68, 20, function(self, btn)
+        if btn == "RightButton" then
+            selectDeTargetMat(nil)
+        else
+            toggleDeMatPicker(self)
+        end
+    end)
+    deMatBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    deMatBtn:SetPoint("LEFT", 0, 0)
+    deMatBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+    UI.AttachTooltip(deMatBtn, {
+        title = "Target Enchanting Material Sourcing",
+        lines = {
+            "Pick a specific Dust, Essence, or Shard (e.g. Soul Dust) to find AH greens/blues that DE into it for LESS than buying the mat directly!",
+            "Left-Click: choose material  ·  Right-Click: reset to ALL profit snipes.",
+        },
+    }, "ANCHOR_RIGHT")
+
+    local deRoiBtn = makeButton(deRow, "ROI 10%+", 54, 20, function()
         if deSnipeMinRoi == 10 then
             deSnipeMinRoi = 20
         elseif deSnipeMinRoi == 20 then
@@ -489,22 +627,22 @@ local function buildMarketTab(parent)
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
         UI.Refresh()
     end)
-    deRoiBtn:SetPoint("LEFT", 0, 0)
-    deRoiBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    deRoiBtn:SetPoint("LEFT", deMatBtn, "RIGHT", 3, 0)
+    deRoiBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
     UI.AttachTooltip(deRoiBtn, {
         title = "Minimum Return on Investment (ROI)",
         lines = {
             "Filters out thin-margin deals. Cycles minimum profit % between 5%+, 10%+, and 20%+ (after 5% AH cut).",
         },
     }, "ANCHOR_RIGHT")
-    local deVendBtn = makeButton(deRow, "+VENDOR", 64, 20, function()
+    local deVendBtn = makeButton(deRow, "+VEND", 50, 20, function()
         deSnipeIncludeVendor = not deSnipeIncludeVendor
         state.deSnipeCache = nil
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
         UI.Refresh()
     end)
-    deVendBtn:SetPoint("LEFT", deRoiBtn, "RIGHT", 4, 0)
-    deVendBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    deVendBtn:SetPoint("LEFT", deRoiBtn, "RIGHT", 3, 0)
+    deVendBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
     UI.AttachTooltip(deVendBtn, {
         title = "Include Below-Vendor Deals",
         lines = {
@@ -512,10 +650,14 @@ local function buildMarketTab(parent)
         },
     }, "ANCHOR_RIGHT")
     local deCountLbl = deRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    deCountLbl:SetPoint("LEFT", deVendBtn, "RIGHT", 4, 0) -- re-anchored in refreshMarket (deMatBtn when mat-filtered)
     deCountLbl:SetPoint("RIGHT", -2, 0)
+    deCountLbl:SetJustifyH("RIGHT")
+    deCountLbl:SetWordWrap(false)
     deCountLbl:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
     deCountLbl:SetTextColor(0.85, 0.27, 0.94, 1)
     p._deRow = deRow
+    p._deMatBtn = deMatBtn
     p._deRoiBtn = deRoiBtn
     p._deVendBtn = deVendBtn
     p._deCountLbl = deCountLbl
@@ -1095,26 +1237,49 @@ local function onDeRowEnter(self)
     local d = self._deData
     if not d then return end
     local isVend = (d.mode == "VENDOR")
+    local isMat = (d.mode == "MAT")
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    local tr, tg, tb = isVend and 0.20 or 0.85, isVend and 0.83 or 0.27, isVend and 0.60 or 0.94
-    GameTooltip:AddLine(d.name .. (isVend and "  (Below Vendor Floor!)" or "  (DE Snipe)"), tr, tg, tb)
-    GameTooltip:AddDoubleLine("Cheapest AH Buyout:", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
-    if d.de and d.de.vendor and d.de.vendor > 0 then
-        GameTooltip:AddDoubleLine("Vendor Sell Price:", AM.Core.FormatGold(d.de.vendor), 0.85, 0.90, 0.95, 0.75, 0.82, 0.90)
+    if isMat then
+        GameTooltip:AddLine(d.name .. "  (Source: " .. tostring(d.matName) .. ")", 0.22, 0.74, 0.97)
+        GameTooltip:AddDoubleLine("Cheapest AH Buyout:", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+        if d.matAhPrice and d.matAhPrice > 0 then
+            GameTooltip:AddDoubleLine("Buying " .. tostring(d.matName) .. " Direct:", AM.Core.FormatGold(d.matAhPrice) .. " / ea",
+                0.85, 0.90, 0.95, 0.96, 0.62, 0.04)
+        end
+        local oddsNote = d.targetProb and string.format(" (%.0f%% x%.1f)", d.targetProb * 100, d.targetAvgQty or 1) or ""
+        GameTooltip:AddDoubleLine("Expected " .. tostring(d.matName) .. ":", string.format("~%.2f / DE%s", d.expectedUnits or 0, oddsNote),
+            0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
+        local rawSaveStr = (d.matAhPrice and d.matAhPrice > 0) and string.format(" (%+.0f%% vs AH)", -(d.rawSavePct or 0)) or ""
+        GameTooltip:AddDoubleLine("Pure Cost / Unit (ignoring extras):", AM.Core.FormatGold(d.rawEffCost) .. rawSaveStr,
+            0.85, 0.90, 0.95, (d.rawSavePct or 0) > 0 and 0.20 or 0.96, (d.rawSavePct or 0) > 0 and 0.83 or 0.62, (d.rawSavePct or 0) > 0 and 0.60 or 0.04)
+        if (d.otherNetEV or 0) > 0 then
+            local netSaveStr = (d.matAhPrice and d.matAhPrice > 0) and string.format(" (-%.0f%% vs AH!)", d.savePct or 0) or ""
+            GameTooltip:AddDoubleLine("Net Cost / Unit (after bonus mats):", AM.Core.FormatGold(d.netEffCost) .. netSaveStr,
+                0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+        end
+    else
+        local tr, tg, tb = isVend and 0.20 or 0.85, isVend and 0.83 or 0.27, isVend and 0.60 or 0.94
+        GameTooltip:AddLine(d.name .. (isVend and "  (Below Vendor Floor!)" or "  (DE Snipe)"), tr, tg, tb)
+        GameTooltip:AddDoubleLine("Cheapest AH Buyout:", AM.Core.FormatGold(d.min), 0.85, 0.90, 0.95, 0.22, 0.74, 0.97)
+        if d.de and d.de.vendor and d.de.vendor > 0 then
+            GameTooltip:AddDoubleLine("Vendor Sell Price:", AM.Core.FormatGold(d.de.vendor), 0.85, 0.90, 0.95, 0.75, 0.82, 0.90)
+        end
+        if d.de and d.de.netEV then
+            local cal = d.de.calibrated and string.format(" (cal n=%d)", d.de.empCasts or 0) or " (Classic table)"
+            GameTooltip:AddDoubleLine("Expected DE (after 5%):", AM.Core.FormatGold(d.de.netEV) .. cal, 0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
+        end
+        GameTooltip:AddDoubleLine("Est. Net Profit:", "+" .. AM.Core.FormatGold(d.profit) .. string.format(" (+%.0f%% ROI)", d.roiPct or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
     end
-    if d.de and d.de.netEV then
-        local cal = d.de.calibrated and string.format(" (cal n=%d)", d.de.empCasts or 0) or " (Classic table)"
-        GameTooltip:AddDoubleLine("Expected DE (after 5%):", AM.Core.FormatGold(d.de.netEV) .. cal, 0.85, 0.90, 0.95, 0.85, 0.27, 0.94)
-    end
-    GameTooltip:AddDoubleLine("Est. Net Profit:", "+" .. AM.Core.FormatGold(d.profit) .. string.format(" (+%.0f%% ROI)", d.roiPct or 0), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
     if d.de and d.de.drops and #d.de.drops > 0 then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(string.format("Expected Yields (ilvl %d %s · bracket %s):", d.ilvl or 0, d.kind or "Gear", d.bracket or "?"), 0.58, 0.64, 0.72)
+        local srcTag = d.de.calibrated and string.format("cal n=%d", d.de.empCasts or 0) or ("bracket " .. tostring(d.bracket or "?"))
+        GameTooltip:AddLine(string.format("Expected Yields (ilvl %d %s · %s):", d.ilvl or 0, d.kind or "Gear", srcTag), 0.58, 0.64, 0.72)
         for _, dr in ipairs(d.de.drops) do
             local odds = dr.prob and string.format("%.0f%% x%.1f", dr.prob * 100, dr.avgQty or 1)
                 or string.format("avg %.2f/DE", dr.avgQty or 0)
+            local isTgt = isMat and (dr.id == d.matID)
             GameTooltip:AddDoubleLine("  " .. tostring(dr.name), odds .. " @ " .. AM.Core.FormatGold(dr.price or 0, true),
-                0.85, 0.90, 0.95, 0.68, 0.76, 0.86)
+                isTgt and 0.22 or 0.85, isTgt and 0.74 or 0.90, isTgt and 0.97 or 0.95, 0.68, 0.76, 0.86)
         end
     end
     GameTooltip:AddLine(" ")
@@ -1292,6 +1457,7 @@ local function refreshMarket(p)
     if p._essFooter then p._essFooter:SetShown(isEssMode) end
     if p._flipFooter then p._flipFooter:SetShown(isFlipMode) end
     if p._deFooter then p._deFooter:SetShown(isDeMode) end
+    if not isDeMode and deMatPicker then deMatPicker:Hide() end
 
     for _, r in ipairs(p._wlRows) do r:Hide() end
     for _, r in ipairs(p._essRows or {}) do r:Hide() end
@@ -1305,23 +1471,67 @@ local function refreshMarket(p)
     p._wlContent:SetWidth(wlW)
 
     if isDeMode then
-        local cacheKey = tostring(deSnipeMinRoi) .. "|" .. tostring(deSnipeIncludeVendor) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
+        local cacheKey = tostring(deSnipeTargetMat or "ALL") .. "|" .. tostring(deSnipeMinRoi) .. "|" .. tostring(deSnipeIncludeVendor) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
         if not state.deSnipeCache or deSnipeCacheKey ~= cacheKey then
-            state.deSnipeCache = (AM.Stats and AM.Stats.GetDisenchantSnipes)
-                and AM.Stats.GetDisenchantSnipes({ minRoiPct = deSnipeMinRoi, includeVendor = deSnipeIncludeVendor }) or {}
+            if deSnipeTargetMat and AM.Stats and AM.Stats.GetDisenchantSourcesForMat then
+                local list, ahP = AM.Stats.GetDisenchantSourcesForMat(deSnipeTargetMat)
+                state.deSnipeCache = list or {}
+                deSnipeMatAhPrice = ahP
+            else
+                state.deSnipeCache = (AM.Stats and AM.Stats.GetDisenchantSnipes)
+                    and AM.Stats.GetDisenchantSnipes({ minRoiPct = deSnipeMinRoi, includeVendor = deSnipeIncludeVendor }) or {}
+                deSnipeMatAhPrice = nil
+            end
             deSnipeCacheKey = cacheKey
         end
         local snipes = state.deSnipeCache
+        local isMatFilter = (deSnipeTargetMat ~= nil)
+        if p._deMatBtn then
+            if isMatFilter then
+                local mn = (AM.Stats and AM.Stats.DE_MAT_NAMES and AM.Stats.DE_MAT_NAMES[deSnipeTargetMat]) or ("Mat #" .. tostring(deSnipeTargetMat))
+                if #mn > 15 then mn = mn:sub(1, 13) .. ".." end
+                p._deMatBtn:SetWidth(116)
+                p._deMatBtn._label:SetText(mn .. " ×")
+                p._deMatBtn:SetActive(true)
+            else
+                p._deMatBtn:SetWidth(68)
+                p._deMatBtn._label:SetText("MAT: ALL")
+                p._deMatBtn:SetActive(false)
+            end
+        end
         if p._deRoiBtn then
+            p._deRoiBtn:SetShown(not isMatFilter)
             p._deRoiBtn._label:SetText(string.format("ROI %d%%+", deSnipeMinRoi))
             p._deRoiBtn:SetActive(true)
         end
         if p._deVendBtn then
-            p._deVendBtn._label:SetText(deSnipeIncludeVendor and "+VENDOR" or "DE ONLY")
+            p._deVendBtn:SetShown(not isMatFilter)
+            p._deVendBtn._label:SetText(deSnipeIncludeVendor and "+VEND" or "DE ONLY")
             p._deVendBtn:SetActive(deSnipeIncludeVendor)
         end
         if p._deCountLbl then
-            p._deCountLbl:SetText(string.format("%d snipe%s", #snipes, (#snipes == 1) and "" or "s"))
+            p._deCountLbl:ClearAllPoints()
+            p._deCountLbl:SetPoint("RIGHT", -2, 0)
+            if isMatFilter then
+                -- ROI/VEND buttons are hidden in mat mode: start right after the (wider) mat button so text never overlaps it
+                p._deCountLbl:SetPoint("LEFT", p._deMatBtn, "RIGHT", 4, 0)
+                if deSnipeMatAhPrice and deSnipeMatAhPrice > 0 then
+                    p._deCountLbl:SetText(string.format("%d · AH %s", #snipes, AM.Core.FormatGold(deSnipeMatAhPrice, true)))
+                else
+                    local shortMat = nil
+                    for _, grp in ipairs((AM.Stats and AM.Stats.DE_MAT_GROUPS) or {}) do
+                        for _, it in ipairs(grp.items or {}) do
+                            if it.id == deSnipeTargetMat then shortMat = it.short or it.name break end
+                        end
+                        if shortMat then break end
+                    end
+                    shortMat = shortMat or (AM.Stats and AM.Stats.DE_MAT_NAMES and AM.Stats.DE_MAT_NAMES[deSnipeTargetMat]) or "mat"
+                    p._deCountLbl:SetText("Scan AH for " .. shortMat)
+                end
+            else
+                p._deCountLbl:SetPoint("LEFT", p._deVendBtn or p._deMatBtn, "RIGHT", 4, 0)
+                p._deCountLbl:SetText(string.format("%d", #snipes))
+            end
         end
 
         local ahOpen = AM.Scanner and AM.Scanner.GetStatus().ahOpen
@@ -1373,7 +1583,8 @@ local function refreshMarket(p)
 
             local isSel = (state.selectedKey == d.id)
             local isVend = (d.mode == "VENDOR")
-            local borderCol = isSel and COLORS.cyan or (isVend and COLORS.emerald or { 0.65, 0.25, 0.78, 1 })
+            local isMat = (d.mode == "MAT")
+            local borderCol = isSel and COLORS.cyan or (isMat and { 0.22, 0.74, 0.97, 0.85 } or (isVend and COLORS.emerald or { 0.65, 0.25, 0.78, 1 }))
             r:SetSize(wlW, rowH)
             styleBox(r, isSel and COLORS.panelHi or COLORS.bg, borderCol)
             r:ClearAllPoints()
@@ -1382,23 +1593,40 @@ local function refreshMarket(p)
             r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
             r._name:SetText(d.name)
 
-            if isVend then
+            if isMat then
                 r._prof:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+                if d.matAhPrice and d.matAhPrice > 0 then
+                    r._prof:SetText(string.format("-%.0f%%", math.max(0, d.savePct or 0)))
+                else
+                    r._prof:SetText(AM.Core.FormatGold(d.netEffCost, true) .. "/ea")
+                end
+                r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                local vsStr = (d.matAhPrice and d.matAhPrice > 0) and (" vs " .. AM.Core.FormatGold(d.matAhPrice, true)) or ""
+                r._prices:SetText(string.format("%s -> ~%s/ea%s",
+                    AM.Core.FormatGold(d.min, true), AM.Core.FormatGold(d.netEffCost, true), vsStr))
+                local qTag = (d.quality == 3) and "Blue" or "Grn"
+                local kTag = (d.kind == "Weapon") and "Wpn" or "Arm"
+                r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._meta:SetText(string.format("|cff38bdf8~%.1fx|r · %s %s i%d · %dL", d.expectedUnits or 0, qTag, kTag, d.ilvl or 0, d.listings or 1))
             else
-                r._prof:SetTextColor(0.85, 0.27, 0.94, 1)
+                if isVend then
+                    r._prof:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+                else
+                    r._prof:SetTextColor(0.85, 0.27, 0.94, 1)
+                end
+                r._prof:SetText("+" .. AM.Core.FormatGold(d.profit, true))
+
+                r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                local tgtWord = isVend and "NPC" or "DE"
+                r._prices:SetText(string.format("%s -> %s %s (+%.0f%%)",
+                    AM.Core.FormatGold(d.min, true), tgtWord, AM.Core.FormatGold(d.targetVal, true), d.roiPct or 0))
+
+                local qTag = (d.quality == 3) and "Blue" or "Grn"
+                local kTag = (d.kind == "Weapon") and "Wpn" or "Arm"
+                local modeTag = isVend and "|cff34d399[VENDOR]|r" or "|cffd946ef[DE]|r"
+                r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._meta:SetText(string.format("%s %s %s i%d · %dL", modeTag, qTag, kTag, d.ilvl or 0, d.listings or 1))
             end
-            r._prof:SetText("+" .. AM.Core.FormatGold(d.profit, true))
-
-            r._prices:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-            local tgtWord = isVend and "NPC" or "DE"
-            r._prices:SetText(string.format("%s -> %s %s (+%.0f%%)",
-                AM.Core.FormatGold(d.min, true), tgtWord, AM.Core.FormatGold(d.targetVal, true), d.roiPct or 0))
-
-            local qTag = (d.quality == 3) and "Blue" or "Grn"
-            local kTag = (d.kind == "Weapon") and "Wpn" or "Arm"
-            local modeTag = isVend and "|cff34d399[VENDOR]|r" or "|cffd946ef[DE]|r"
-            r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-            r._meta:SetText(string.format("%s %s %s i%d · %dL", modeTag, qTag, kTag, d.ilvl or 0, d.listings or 1))
 
             r._deData = d
             r._itemID = d.id

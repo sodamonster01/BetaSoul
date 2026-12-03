@@ -1240,6 +1240,48 @@ local DE_MAT_NAMES = {
     [14344] = "Large Brilliant Shard",
 }
 
+Stats.DE_MAT_NAMES = DE_MAT_NAMES
+Stats.DE_MAT_GROUPS = {
+    {
+        title = "DUSTS",
+        items = {
+            { id = 10940, name = "Strange Dust",  short = "Strange Dust" },
+            { id = 11083, name = "Soul Dust",     short = "Soul Dust" },
+            { id = 11137, name = "Vision Dust",   short = "Vision Dust" },
+            { id = 11176, name = "Dream Dust",    short = "Dream Dust" },
+            { id = 16204, name = "Illusion Dust", short = "Illusion Dust" },
+        },
+    },
+    {
+        title = "ESSENCES",
+        items = {
+            { id = 10938, name = "Lesser Magic Essence",    short = "L. Magic" },
+            { id = 10939, name = "Greater Magic Essence",   short = "G. Magic" },
+            { id = 10998, name = "Lesser Astral Essence",   short = "L. Astral" },
+            { id = 11082, name = "Greater Astral Essence",  short = "G. Astral" },
+            { id = 11134, name = "Lesser Mystic Essence",   short = "L. Mystic" },
+            { id = 11135, name = "Greater Mystic Essence",  short = "G. Mystic" },
+            { id = 11174, name = "Lesser Nether Essence",   short = "L. Nether" },
+            { id = 11175, name = "Greater Nether Essence",  short = "G. Nether" },
+            { id = 16202, name = "Lesser Eternal Essence",  short = "L. Eternal" },
+            { id = 16203, name = "Greater Eternal Essence", short = "G. Eternal" },
+        },
+    },
+    {
+        title = "SHARDS",
+        items = {
+            { id = 10978, name = "Small Glimmering Shard", short = "Sm Glimmer" },
+            { id = 11084, name = "Large Glimmering Shard", short = "Lg Glimmer" },
+            { id = 11138, name = "Small Glowing Shard",    short = "Sm Glowing" },
+            { id = 11139, name = "Large Glowing Shard",    short = "Lg Glowing" },
+            { id = 11177, name = "Small Radiant Shard",    short = "Sm Radiant" },
+            { id = 11178, name = "Large Radiant Shard",    short = "Lg Radiant" },
+            { id = 14343, name = "Small Brilliant Shard",  short = "Sm Bril." },
+            { id = 14344, name = "Large Brilliant Shard",  short = "Lg Bril." },
+        },
+    },
+}
+
 local DE_GREEN_ARMOR = {
     { 5,  15, { { 0.80, 1.5, 10940 }, { 0.20, 1.5, 10938 } } },
     { 16, 20, { { 0.75, 2.5, 10940 }, { 0.20, 1.5, 10939 }, { 0.05, 1.0, 10978 } } },
@@ -1534,5 +1576,158 @@ function Stats.GetDisenchantSnipes(opts)
         return trimmed
     end
     return out
+end
+
+-- Static (uncalibrated, unpriced-OK) DE drop profile straight from the bracket tables.
+-- Used by the mat-sourcing list when GetDisenchantValue returns nil because no drop mats have AH prices yet.
+local function getStaticDeProfile(itemID)
+    if not itemID or DE_NON_DISENCHANTABLE_IDS[itemID] then return nil end
+    if AM.db and AM.db.nonDE and AM.db.nonDE[itemID] then return nil end
+    if AM.Logistics and AM.Logistics.IsProtectedUtilityItem and AM.Logistics.IsProtectedUtilityItem(itemID) then return nil end
+    local name, _, quality, ilvl, _, _, _, maxStack, equipLoc, _, sellPrice, classID = AM.Core.GetItemInfo(itemID)
+    local c = AM.db and AM.db.itemCache and AM.db.itemCache[itemID]
+    if type(c) == "table" then
+        if not name then name = c.n end
+        if quality == nil then quality = c.q end
+        if not ilvl or ilvl <= 0 then ilvl = c.il end
+        if not equipLoc or equipLoc == "" then equipLoc = c.el end
+        if sellPrice == nil then sellPrice = c.sp end
+        if classID == nil then classID = c.cl end
+    end
+    if type(name) == "string" and DE_NON_DISENCHANTABLE_NAMES[name:lower()] then return nil end
+    if type(maxStack) == "number" and maxStack > 1 then return nil end
+    if equipLoc and DE_SKIP_EQUIP_LOC[equipLoc] then return nil end
+    local bucketKey, lo, hi, kind, drops = Stats.GetDisenchantBucket(quality, classID, ilvl)
+    if not bucketKey or not drops then return nil end
+    local dropList = {}
+    for _, d in ipairs(drops) do
+        local prob, avgQ, mID = d[1], d[2], d[3]
+        local mp = AM.Core.GetBestKnownPrice(mID) or 0
+        table.insert(dropList, {
+            id = mID,
+            name = DE_MAT_NAMES[mID] or (AM.Core.GetItemInfo(mID)) or ("Item #" .. mID),
+            prob = prob,
+            avgQty = avgQ,
+            price = mp,
+            ev = prob * avgQ * mp,
+        })
+    end
+    return {
+        vendor = sellPrice or 0,
+        bracket = string.format("%d-%d", lo, hi),
+        ilvl = ilvl,
+        quality = quality,
+        kind = kind,
+        bucketKey = bucketKey,
+        empCasts = 0,
+        calibrated = false,
+        isStatic = true,
+        topMatName = dropList[1] and dropList[1].name or "Mats",
+        drops = dropList,
+    }
+end
+
+-- Find live AH greens/blues that DE into a specific enchanting material for LESS than buying it directly
+function Stats.GetDisenchantSourcesForMat(matID)
+    local out = {}
+    if not matID or not AM.region or type(AM.region.realmLatest) ~= "table" then return out, nil end
+    local matName = DE_MAT_NAMES[matID] or AM.Core.GetItemInfo(matID) or ("Item #" .. tostring(matID))
+    local matAhPrice = AM.Core.GetBestKnownPrice(matID)
+    local lastScan = AM.region.lastFullScan or 0
+
+    for itemID, rec in pairs(AM.region.realmLatest) do
+        if type(itemID) == "number" and type(rec) == "table" and rec.min and rec.min > 0 then
+            local fresh = (lastScan <= 0) or ((lastScan - (rec.t or 0)) <= 14400)
+            if fresh then
+                local c = AM.db and AM.db.itemCache and AM.db.itemCache[itemID]
+                local q = c and c.q
+                local cl = c and c.cl
+                if not q then
+                    local _, _, qq, _, _, _, _, _, _, _, _, ccl = AM.Core.GetItemInfo(itemID)
+                    q, cl = qq, ccl
+                end
+                if (q == 2 or q == 3) and (cl == 2 or cl == 4) then
+                    local de = Stats.GetDisenchantValue(itemID)
+                    if not de and not (matAhPrice and matAhPrice > 0) then
+                        -- No priced drop mats yet: degrade to the static bracket table so the list still ranks by cost/unit
+                        de = getStaticDeProfile(itemID)
+                    end
+                    if de and type(de.drops) == "table" then
+                        local expectedUnits = 0
+                        local targetProb = nil
+                        local targetAvgQty = nil
+                        local otherGrossEV = 0
+                        for _, dr in ipairs(de.drops) do
+                            local u = dr.prob and (dr.prob * (dr.avgQty or 1)) or (dr.avgQty or 0)
+                            if dr.id == matID then
+                                expectedUnits = expectedUnits + u
+                                targetProb = dr.prob
+                                targetAvgQty = dr.avgQty
+                            else
+                                otherGrossEV = otherGrossEV + (dr.ev or 0)
+                            end
+                        end
+
+                        if expectedUnits >= 0.15 then
+                            local buy = rec.min
+                            local otherNetEV = math.floor(otherGrossEV * 0.95 + 0.5)
+                            local rawEffCost = math.floor((buy / expectedUnits) + 0.5)
+                            local netEffCost = math.floor((math.max(1, buy - otherNetEV) / expectedUnits) + 0.5)
+
+                            -- netEffCost <= rawEffCost always (otherNetEV >= 0), so raw needs no separate check
+                            local cheaper = (not matAhPrice) or (matAhPrice <= 0)
+                                or (netEffCost < matAhPrice)
+                            if cheaper then
+                                local nm = rec.name or (c and c.n) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID)
+                                local ic = (c and c.ic) or AM.Core.GetItemIcon(itemID)
+                                local savePct = (matAhPrice and matAhPrice > 0) and (((matAhPrice - netEffCost) / matAhPrice) * 100) or 0
+                                local rawSavePct = (matAhPrice and matAhPrice > 0) and (((matAhPrice - rawEffCost) / matAhPrice) * 100) or 0
+                                local totalSaved = (matAhPrice and matAhPrice > 0) and math.floor(((matAhPrice - netEffCost) * expectedUnits) + 0.5) or 0
+                                table.insert(out, {
+                                    id = itemID,
+                                    name = nm,
+                                    icon = ic,
+                                    mode = "MAT",
+                                    matID = matID,
+                                    matName = matName,
+                                    matAhPrice = matAhPrice,
+                                    min = buy,
+                                    expectedUnits = expectedUnits,
+                                    targetProb = targetProb,
+                                    targetAvgQty = targetAvgQty,
+                                    otherNetEV = otherNetEV,
+                                    rawEffCost = rawEffCost,
+                                    netEffCost = netEffCost,
+                                    savePct = savePct,
+                                    rawSavePct = rawSavePct,
+                                    profit = totalSaved,
+                                    roiPct = savePct,
+                                    ilvl = de.ilvl,
+                                    quality = de.quality,
+                                    kind = de.kind,
+                                    bracket = de.bracket,
+                                    listings = rec.listings or 1,
+                                    qty = rec.qty or 1,
+                                    de = de,
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.netEffCost ~= b.netEffCost then return a.netEffCost < b.netEffCost end
+        return a.rawEffCost < b.rawEffCost
+    end)
+
+    if #out > 50 then
+        local trimmed = {}
+        for i = 1, 50 do trimmed[i] = out[i] end
+        return trimmed, matAhPrice
+    end
+    return out, matAhPrice
 end
 

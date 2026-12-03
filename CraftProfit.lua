@@ -251,16 +251,47 @@ local function parseItemIDFromLink(link)
     return tonumber(link:match("item:(%d+)"))
 end
 
-local function evaluateReagentList(recipeKey, name, outItemID, outQty, reagentSpec, profName, isClassicIdx)
-    if not outItemID or outItemID <= 0 then return nil end
+-- Modern C_TradeSkillUI: is the open profession Enchanting? (skill line 333, Enum.Profession, or name fallback)
+local ENCHANTING_SKILL_LINE = 333
+local function isEnchantingProfession(profName)
+    if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+        local okP, pInfo = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+        if okP and type(pInfo) == "table" then
+            if pInfo.professionID == ENCHANTING_SKILL_LINE or pInfo.parentProfessionID == ENCHANTING_SKILL_LINE then
+                return true
+            end
+            if Enum and Enum.Profession and Enum.Profession.Enchanting ~= nil
+                and pInfo.profession == Enum.Profession.Enchanting then
+                return true
+            end
+        end
+    end
+    if type(profName) == "string" and profName ~= "" and not (issecretvalue and issecretvalue(profName)) then
+        return profName:lower():find("enchant", 1, true) ~= nil
+    end
+    return false
+end
+
+-- enchantHint: true only when the caller confirmed the recipe is an enchant (classic "enchant:" link
+-- or modern Enchanting profession). Without it, a failed output-item lookup returns nil as before.
+local function evaluateReagentList(recipeKey, name, outItemID, outQty, reagentSpec, profName, isClassicIdx, enchantHint)
+    local noOutput = (not outItemID or outItemID <= 0)
+    if noOutput and (not enchantHint or not reagentSpec or #reagentSpec == 0) then return nil end
+    local isEnchant = noOutput
     outQty = math.max(1, tonumber(outQty) or 1)
 
-    local outAH = AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(outItemID) or nil
-    local outName, _, _, _, _, _, _, _, _, outIcon, outSell = AM.Core.GetItemInfo(outItemID)
+    local outAH = (not isEnchant) and (AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(outItemID)) or nil
+    local outName, outIcon, outSell = nil, nil, nil
+    if not isEnchant then
+        local _
+        outName, _, _, _, _, _, _, _, _, outIcon, outSell = AM.Core.GetItemInfo(outItemID)
+    end
     local matCost = 0
     local missingMats = 0
     local reagents = {}
     local craftableAlts = nil
+    local topDeMatID, topDeMatName, topDeMatScore = nil, nil, -1
+    local deMatNames = AM.Stats and AM.Stats.DE_MAT_NAMES or nil
 
     for _, rs in ipairs(reagentSpec or {}) do
         local rID = rs.id
@@ -274,17 +305,27 @@ local function evaluateReagentList(recipeKey, name, outItemID, outQty, reagentSp
             if craftableAlts == nil or canMake < craftableAlts then
                 craftableAlts = canMake
             end
-            if p and p > 0 then
-                matCost = matCost + (p * rQty)
+            local lineCost = (p and p > 0) and (p * rQty) or nil
+            if lineCost then
+                matCost = matCost + lineCost
             else
                 missingMats = missingMats + 1
+            end
+            if deMatNames and deMatNames[rID] then
+                local needBonus = (ownCnt < rQty) and 100000000 or 0
+                local score = needBonus + (lineCost or 0)
+                if score > topDeMatScore then
+                    topDeMatScore = score
+                    topDeMatID = rID
+                    topDeMatName = deMatNames[rID]
+                end
             end
             table.insert(reagents, {
                 id = rID,
                 name = rName,
                 qty = rQty,
                 unitPrice = p,
-                totalCost = (p and p > 0) and (p * rQty) or nil,
+                totalCost = lineCost,
                 isVendor = isVend,
                 owned = ownCnt,
             })
@@ -308,8 +349,9 @@ local function evaluateReagentList(recipeKey, name, outItemID, outQty, reagentSp
         classicIndex = isClassicIdx and recipeKey or nil,
         name = name or outName or "Recipe",
         prof = profName or "",
-        outItemID = outItemID,
-        outIcon = outIcon or (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(outItemID)),
+        isEnchant = isEnchant,
+        outItemID = (not isEnchant) and outItemID or nil,
+        outIcon = (not isEnchant) and (outIcon or (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(outItemID))) or 136244,
         outQty = outQty,
         matCost = matCost,
         outAH = outAH,
@@ -322,17 +364,18 @@ local function evaluateReagentList(recipeKey, name, outItemID, outQty, reagentSp
         missingMats = missingMats,
         reagents = reagents,
         craftableAlts = craftableAlts or 0,
+        topDeMatID = topDeMatID,
+        topDeMatName = topDeMatName,
     }
 end
 
--- Evaluate any modern C_TradeSkillUI recipe using live AH + vendor prices
+-- Evaluate any modern C_TradeSkillUI recipe using live AH + vendor prices (including Enchanting)
 function CraftProfit.EvaluateRecipe(recipeID, profName)
     if not recipeID or not C_TradeSkillUI or not C_TradeSkillUI.GetRecipeSchematic then return nil end
     local okS, schem = pcall(C_TradeSkillUI.GetRecipeSchematic, recipeID, false)
     if not okS or type(schem) ~= "table" then return nil end
 
-    local outItemID = schem.outputItemID
-    if not outItemID or outItemID <= 0 then return nil end
+    local outItemID = (schem.outputItemID and schem.outputItemID > 0) and schem.outputItemID or nil
     local outQty = math.max(1, ((schem.quantityMin or 1) + (schem.quantityMax or schem.quantityMin or 1)) * 0.5)
 
     local reagentSpec = {}
@@ -347,17 +390,25 @@ function CraftProfit.EvaluateRecipe(recipeID, profName)
             end
         end
     end
-    return evaluateReagentList(recipeID, schem.name, outItemID, outQty, reagentSpec, profName, false)
+    if not outItemID and #reagentSpec == 0 then return nil end
+    local enchantHint = false
+    if not outItemID then
+        enchantHint = isEnchantingProfession(profName)
+    end
+    return evaluateReagentList(recipeID, schem.name, outItemID, outQty, reagentSpec, profName, false, enchantHint)
 end
 
--- Evaluate Classic TradeSkillFrame index (Alchemy, BS, Cooking, Eng, LW, Tailoring, Smelting)
+-- Evaluate Classic TradeSkillFrame index (Alchemy, BS, Cooking, Enchanting, Eng, LW, Tailoring, Smelting)
 function CraftProfit.EvaluateClassicTradeSkill(idx, profName)
-    if not idx or idx <= 0 or not GetTradeSkillInfo or not GetTradeSkillItemLink then return nil end
+    if not idx or idx <= 0 or not GetTradeSkillInfo then return nil end
     local okI, skillName, skillType = pcall(GetTradeSkillInfo, idx)
     if not okI or not skillName or skillType == "header" or skillType == "subheader" then return nil end
-    local okL, outLink = pcall(GetTradeSkillItemLink, idx)
+    local okL, outLink = false, nil
+    if GetTradeSkillItemLink then
+        okL, outLink = pcall(GetTradeSkillItemLink, idx)
+    end
     local outItemID = okL and parseItemIDFromLink(outLink) or nil
-    if not outItemID or outItemID <= 0 then return nil end
+    local enchantHint = okL and type(outLink) == "string" and outLink:find("enchant:", 1, true) ~= nil or false
 
     local minMade, maxMade = 1, 1
     if GetTradeSkillNumMade then
@@ -379,7 +430,8 @@ function CraftProfit.EvaluateClassicTradeSkill(idx, profName)
             table.insert(reagentSpec, { id = rID, name = okRI and rName or nil, qty = (okRI and tonumber(rCount)) or 1 })
         end
     end
-    return evaluateReagentList(idx, skillName, outItemID, outQty, reagentSpec, profName, true)
+    if not outItemID and #reagentSpec == 0 then return nil end
+    return evaluateReagentList(idx, skillName, outItemID, outQty, reagentSpec, profName, true, enchantHint)
 end
 
 -- Persist known recipes into AM.region.knownCrafts so Tooltips can show live Craft Profit anywhere
@@ -701,15 +753,40 @@ local function updateProfBarFromEval(ev)
     if not ev then
         profBar._txt:SetText("|cff38bdf8AM Craft:|r |cff64748bSelect a recipe to see Mat Cost vs AH Net Profit (hover for breakdown)|r")
         profBar._res:SetText("")
+        if profBar._deBtn then profBar._deBtn:Hide() end
         return
     end
     cacheEvaluatedRecipe(ev)
 
+    if profBar._deBtn then
+        if ev.topDeMatID then
+            profBar._deBtn._matID = ev.topDeMatID
+            profBar._deBtn._matName = ev.topDeMatName or "DE Mat"
+            profBar._deBtn:Show()
+            profBar._res:ClearAllPoints()
+            profBar._res:SetPoint("RIGHT", profBar._deBtn, "LEFT", -6, 0)
+        else
+            profBar._deBtn._matID = nil
+            profBar._deBtn:Hide()
+            profBar._res:ClearAllPoints()
+            profBar._res:SetPoint("RIGHT", profBar._topBtn, "LEFT", -8, 0)
+        end
+    end
+
     local matStr = ev.matCost > 0 and AM.Core.FormatGold(ev.matCost, true) or "--"
-    local outStr = ev.bestRev and AM.Core.FormatGold(ev.bestRev, true) or "unscanned"
-    local srcLbl = (ev.revSource == "NPC") and "NPC" or "AH Net"
     local missStr = ev.missingMats > 0 and (" |cfff59e0b(?" .. ev.missingMats .. " mat)|r") or ""
     local altStr = (ev.craftableAlts and ev.craftableAlts > 0) and (" · |cff38bdf8own " .. ev.craftableAlts .. "x|r") or ""
+
+    if ev.isEnchant then
+        profBar._txt:SetText(string.format("|cffd946efAM Enchant:|r Mat Cost %s%s%s", matStr, altStr, missStr))
+        profBar._res:SetTextColor(0.85, 0.27, 0.94, 1)
+        -- Mat Cost is already shown on the left; only surface a call-to-action on the right
+        profBar._res:SetText(ev.matCost > 0 and "" or "SCAN AH")
+        return
+    end
+
+    local outStr = ev.bestRev and AM.Core.FormatGold(ev.bestRev, true) or "unscanned"
+    local srcLbl = (ev.revSource == "NPC") and "NPC" or "AH Net"
     profBar._txt:SetText(string.format("|cff38bdf8AM Craft:|r Mats %s -> %s %s%s%s", matStr, srcLbl, outStr, altStr, missStr))
 
     if ev.profit ~= nil then
@@ -799,6 +876,31 @@ local function ensureProfBar()
         end)
         topBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
         bar._topBtn = topBtn
+
+        local deBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
+        deBtn:SetSize(64, 18)
+        deBtn:SetPoint("RIGHT", topBtn, "LEFT", -4, 0)
+        styleBox(deBtn, { 0.85, 0.27, 0.94, 1 })
+        local dbl = deBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        dbl:SetPoint("CENTER")
+        dbl:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
+        dbl:SetTextColor(0.85, 0.27, 0.94, 1)
+        dbl:SetText("Source DE")
+        deBtn._label = dbl
+        deBtn:SetScript("OnClick", function(self)
+            if self._matID and AM.UI and AM.UI.OpenDeMat then
+                AM.UI.OpenDeMat(self._matID)
+            end
+        end)
+        deBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Source " .. tostring(self._matName or "Enchanting Mat") .. " via DE", 0.85, 0.27, 0.94)
+            GameTooltip:AddLine("Opens AM MARKET -> DE SNIPE pre-filtered to find AH greens/blues that disenchant into this mat cheaper than buying it directly!", 0.85, 0.90, 0.95, true)
+            GameTooltip:Show()
+        end)
+        deBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        deBtn:Hide()
+        bar._deBtn = deBtn
 
         local res = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         res:SetPoint("RIGHT", topBtn, "LEFT", -8, 0)
