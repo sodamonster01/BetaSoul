@@ -150,6 +150,99 @@ local function ensureNodeRec(objID, fallbackName)
     return rec
 end
 
+-- =========================================================================
+-- FARM HEATMAP RECORDER (20x20 grid per open-world map; stores kills/time only, never copper)
+-- =========================================================================
+local HEAT_GRID = 20
+local HEAT_MAX_MOBS_PER_CELL = 20
+local HEAT_BASELINE_SEC = 25
+local HEAT_MIN_GAP_SEC = 0
+local HEAT_MAX_GAP_SEC = 90
+local HEAT_MAX_KILLS_PER_HR = 240
+local HEAT_FULL_CONF_KILLS = 10
+local HEAT_HOTSPOT_MIN_KILLS = 3
+
+local lastHeatMapID = nil
+local lastHeatGX = nil
+local lastHeatGY = nil
+local lastHeatTime = 0
+
+local function heatGridIndex(v)
+    local g = math.floor((tonumber(v) or 0) * HEAT_GRID)
+    if g < 0 then g = 0 elseif g > HEAT_GRID - 1 then g = HEAT_GRID - 1 end
+    return g
+end
+
+local function trimHeatCellMobs(cell, keepID)
+    local n = 0
+    for _ in pairs(cell.mobs) do n = n + 1 end
+    while n > HEAT_MAX_MOBS_PER_CELL do
+        local dropID, dropCnt = nil, math.huge
+        for id, cnt in pairs(cell.mobs) do
+            if id ~= keepID and (tonumber(cnt) or 0) < dropCnt then
+                dropID, dropCnt = id, (tonumber(cnt) or 0)
+            end
+        end
+        if not dropID then break end
+        cell.mobs[dropID] = nil
+        n = n - 1
+    end
+end
+
+local function recordFarmHeatKill(npcID)
+    if not AM.region or not npcID then return end
+    if not (AM.NodeMap and AM.NodeMap.GetPlayerOpenWorldCoords) then return end
+    local mapID, x, y = AM.NodeMap.GetPlayerOpenWorldCoords()
+    if not mapID or not x or not y then return end
+
+    if type(AM.region.farmHeat) ~= "table" then AM.region.farmHeat = {} end
+    local zoneMap = AM.region.farmHeat[mapID]
+    if type(zoneMap) ~= "table" then
+        zoneMap = {}
+        AM.region.farmHeat[mapID] = zoneMap
+    end
+
+    local gx, gy = heatGridIndex(x), heatGridIndex(y)
+    local key = gx .. ":" .. gy
+    local now = time()
+    local cell = zoneMap[key]
+    if type(cell) ~= "table" then
+        cell = {
+            gx = gx,
+            gy = gy,
+            zone = (GetRealZoneText and GetRealZoneText()) or "",
+            kills = 0,
+            activeSec = 0,
+            mobs = {},
+            lastSeen = now,
+        }
+        zoneMap[key] = cell
+    end
+    if type(cell.mobs) ~= "table" then cell.mobs = {} end
+    if (not cell.zone or cell.zone == "") and GetRealZoneText then
+        cell.zone = GetRealZoneText() or ""
+    end
+
+    -- Active-time attribution: continuous camping in the same 3x3 neighbourhood counts real gap,
+    -- anything else (AFK, travel, fresh camp) gets a fixed baseline so s/hr never explodes or collapses
+    local addSec = HEAT_BASELINE_SEC
+    if lastHeatMapID == mapID and lastHeatGX and lastHeatGY
+        and math.abs(gx - lastHeatGX) <= 1 and math.abs(gy - lastHeatGY) <= 1 then
+        local dt = now - (lastHeatTime or 0)
+        if dt >= HEAT_MIN_GAP_SEC and dt <= HEAT_MAX_GAP_SEC then
+            addSec = dt
+        end
+    end
+
+    cell.kills = (cell.kills or 0) + 1
+    cell.activeSec = (cell.activeSec or 0) + addSec
+    cell.mobs[npcID] = (cell.mobs[npcID] or 0) + 1
+    cell.lastSeen = now
+    trimHeatCellMobs(cell, npcID)
+
+    lastHeatMapID, lastHeatGX, lastHeatGY, lastHeatTime = mapID, gx, gy, now
+end
+
 local function getRecentNodeName(isFishing)
     if isFishing and lastFishingPoolName and (time() - lastFishingPoolTime) <= 45 then
         return lastFishingPoolName
@@ -186,6 +279,7 @@ local function captureLootWindow()
     end
 
     local touchedAny = false
+    local heatTouched = false
     local tappedNodeThisOpen = {}
     local isFishing = false
     if IsFishingLoot then
@@ -288,6 +382,9 @@ local function captureLootWindow()
                             seenCorpses[src.guid] = true
                             rec.kills = (rec.kills or 0) + 1
                             if activeSession then activeSession.kills = activeSession.kills + 1 end
+                            if not isFishing and pcall(recordFarmHeatKill, objID) then
+                                heatTouched = true
+                            end
                         end
 
                         if slotType == MONEY_TYPE then
@@ -368,6 +465,9 @@ local function captureLootWindow()
 
     if touchedAny then
         AM.Notify("MOB_LOOT_UPDATED")
+    end
+    if heatTouched and WorldMapFrame and WorldMapFrame:IsShown() and AM.NodeMap and AM.NodeMap.Refresh then
+        AM.NodeMap.Refresh()
     end
 end
 
@@ -619,6 +719,146 @@ function MobLoot.EvaluateNodeByName(nodeName)
         evPerVein = totalVal / totalVeins,
         topDrops = topDrops,
     }
+end
+
+-- =========================================================================
+-- FARM HEATMAP EVALUATION (silver/hr recomputed live from current AH prices on every read)
+-- =========================================================================
+local function sortHeatMobsByKills(a, b)
+    if a.kills ~= b.kills then return a.kills > b.kills end
+    return a.ev > b.ev
+end
+
+local function sortHeatCellsByDamped(a, b)
+    if a.dampedCopperPerHr ~= b.dampedCopperPerHr then return a.dampedCopperPerHr > b.dampedCopperPerHr end
+    return a.kills > b.kills
+end
+
+-- evCache (optional) memoizes EvaluateMob for the duration of ONE read call only
+function MobLoot.EvaluateHeatCell(mapID, cell, evCache)
+    if type(cell) ~= "table" then return nil end
+    local kills = tonumber(cell.kills) or 0
+    local activeSec = tonumber(cell.activeSec) or 0
+    local gx = tonumber(cell.gx) or 0
+    local gy = tonumber(cell.gy) or 0
+
+    local evSum, evWeight = 0, 0
+    local mobRows = {}
+    if type(cell.mobs) == "table" then
+        for npcID, cnt in pairs(cell.mobs) do
+            cnt = tonumber(cnt) or 0
+            if cnt > 0 then
+                local ev
+                if evCache then
+                    ev = evCache[npcID]
+                    if ev == nil then
+                        ev = MobLoot.EvaluateMob(npcID) or false
+                        evCache[npcID] = ev
+                    end
+                else
+                    ev = MobLoot.EvaluateMob(npcID) or false
+                end
+                if ev then
+                    local evPer = ev.evPerKill or 0
+                    evSum = evSum + (evPer * cnt)
+                    evWeight = evWeight + cnt
+                    mobRows[#mobRows + 1] = { npcID = npcID, name = ev.name or ("NPC #" .. tostring(npcID)), kills = cnt, ev = evPer }
+                else
+                    mobRows[#mobRows + 1] = { npcID = npcID, name = "NPC #" .. tostring(npcID), kills = cnt, ev = 0 }
+                end
+            end
+        end
+    end
+    table.sort(mobRows, sortHeatMobsByKills)
+    local topMobs = {}
+    for i = 1, math.min(3, #mobRows) do
+        topMobs[i] = { name = mobRows[i].name, kills = mobRows[i].kills, ev = mobRows[i].ev }
+    end
+
+    local avgEvPerKill = (evWeight > 0) and (evSum / evWeight) or 0
+    local killsPerHr = math.min(HEAT_MAX_KILLS_PER_HR, (kills / math.max(activeSec, HEAT_BASELINE_SEC)) * 3600)
+    local rawCopperPerHr = avgEvPerKill * killsPerHr
+    local confidence = math.min(1.0, kills / HEAT_FULL_CONF_KILLS)
+
+    return {
+        mapID = mapID,
+        zone = cell.zone or "",
+        gx = gx,
+        gy = gy,
+        cx = (gx + 0.5) / HEAT_GRID,
+        cy = (gy + 0.5) / HEAT_GRID,
+        kills = kills,
+        activeSec = activeSec,
+        lastSeen = cell.lastSeen,
+        avgEvPerKill = avgEvPerKill,
+        killsPerHr = killsPerHr,
+        rawCopperPerHr = rawCopperPerHr,
+        confidence = confidence,
+        dampedCopperPerHr = rawCopperPerHr * confidence,
+        topMobs = topMobs,
+    }
+end
+
+-- Returns evaluated cells for one map + zoneMax (highest dampedCopperPerHr on that map)
+function MobLoot.GetZoneHeatMap(mapID)
+    local out, zoneMax = {}, 0
+    if not AM.region or type(AM.region.farmHeat) ~= "table" or not mapID then return out, zoneMax end
+    local zoneMap = AM.region.farmHeat[mapID]
+    if type(zoneMap) ~= "table" then return out, zoneMax end
+    local evCache = {}
+    for _, cell in pairs(zoneMap) do
+        if type(cell) == "table" and (tonumber(cell.kills) or 0) > 0 then
+            local ev = MobLoot.EvaluateHeatCell(mapID, cell, evCache)
+            if ev then
+                out[#out + 1] = ev
+                if ev.dampedCopperPerHr > zoneMax then zoneMax = ev.dampedCopperPerHr end
+            end
+        end
+    end
+    return out, zoneMax
+end
+
+-- Top live hotspots across every mapped zone (kills >= 3, damped s/hr > 0). perZone keeps best cell per map.
+function MobLoot.GetTopFarmHotspots(limit, perZone)
+    local out = {}
+    if not AM.region or type(AM.region.farmHeat) ~= "table" then return out end
+    limit = math.max(1, math.floor(tonumber(limit) or 10))
+    local evCache = {}
+    for mapID, zoneMap in pairs(AM.region.farmHeat) do
+        if type(zoneMap) == "table" then
+            local best = nil
+            for _, cell in pairs(zoneMap) do
+                if type(cell) == "table" and (tonumber(cell.kills) or 0) >= HEAT_HOTSPOT_MIN_KILLS then
+                    local ev = MobLoot.EvaluateHeatCell(mapID, cell, evCache)
+                    if ev and ev.dampedCopperPerHr > 0 then
+                        if perZone then
+                            if not best or sortHeatCellsByDamped(ev, best) then best = ev end
+                        else
+                            out[#out + 1] = ev
+                        end
+                    end
+                end
+            end
+            if perZone and best then out[#out + 1] = best end
+        end
+    end
+    table.sort(out, sortHeatCellsByDamped)
+    for i = #out, limit + 1, -1 do out[i] = nil end
+    return out
+end
+
+-- Read-only cross-addon bridge (functions only; consumers must pcall and treat as optional)
+do
+    local bridgeFns = {
+        GetTopFarmHotspots = function(limit, perZone) return MobLoot.GetTopFarmHotspots(limit, perZone) end,
+        GetZoneHeatMap = function(mapID) return MobLoot.GetZoneHeatMap(mapID) end,
+        FormatMoney = function(copper, compact) return AM.Core.FormatGold(copper, compact) end,
+    }
+    _G.AzerothMeteorologyBridge = setmetatable({}, {
+        __index = bridgeFns,
+        __newindex = function() end,
+        __metatable = false,
+    })
 end
 
 -- =========================================================================

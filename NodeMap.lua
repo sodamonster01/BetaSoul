@@ -15,6 +15,16 @@ local nodeMapPins = {}
 local nodeMapBubbles = {}
 local nodeMapHooked = false
 local nodePreviewPins = nil
+local nodeHeatOverlay = nil
+local nodeHeatTiles = {}
+
+local HEAT_GRID = 20
+local HEAT_TILE_LEVEL = 2480        -- below node pins (2505) so gathering pins stay clickable
+local HEAT_SCALE_FLOOR = 50000      -- 5g/hr floor so low-level starter patches never glow red
+
+local function isFarmHeatOn()
+    return not (AM.db and AM.db.showFarmHeat == false)
+end
 
 local function isSecret(v)
     return issecretvalue and issecretvalue(v)
@@ -71,12 +81,16 @@ local function getPlayerOpenWorldCoords()
     end
     local okP, pos = pcall(C_Map.GetPlayerMapPosition, mapID, "player")
     if not okP or type(pos) ~= "table" then return mapID, nil, nil end
+    if isSecret(pos.x) or isSecret(pos.y) then return mapID, nil, nil end
     local x, y = tonumber(pos.x), tonumber(pos.y)
     if not x or not y or (x == 0 and y == 0) then return mapID, nil, nil end
     x = math.floor(x * 10000 + 0.5) / 10000
     y = math.floor(y * 10000 + 0.5) / 10000
     return mapID, x, y
 end
+
+-- Shared with MobLoot (farm heatmap recorder); returns nil inside instances
+NodeMap.GetPlayerOpenWorldCoords = getPlayerOpenWorldCoords
 
 local function styleNodeBox(frame, bg, border)
     if not frame or not frame.SetBackdrop then return end
@@ -98,6 +112,79 @@ local function formatNodeAgo(ts)
     else return math.floor(d / 86400) .. "d ago" end
 end
 
+local function hideNodeTooltip()
+    GameTooltip:Hide()
+end
+
+-- Shared (module-level) Farm Heatmap handlers: zero per-refresh closures
+local function onHeatToggleClick()
+    NodeMap.ToggleFarmHeat()
+end
+
+local function onHeatToggleEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Farm Heatmap (Live Silver/hr)", 0.96, 0.62, 0.04)
+    GameTooltip:AddLine("Shades a 20x20 grid of every spot you have killed & looted mobs.", 0.85, 0.90, 0.95, true)
+    GameTooltip:AddLine("Silver/hr is recomputed live from current AH prices; damped until 10 kills.", 0.58, 0.64, 0.72, true)
+    GameTooltip:AddLine(isFarmHeatOn() and "Click to hide heat tiles (/am heat)." or "Click to show heat tiles (/am heat).", 0.22, 0.74, 0.97)
+    GameTooltip:Show()
+end
+
+local function heatTileColor(ratio)
+    if ratio >= 0.80 then
+        return 0.98, 0.38, 0.16     -- hot gold-crimson
+    elseif ratio >= 0.55 then
+        return 0.96, 0.62, 0.04     -- amber
+    elseif ratio >= 0.25 then
+        return 0.20, 0.85, 0.52     -- emerald
+    end
+    return 0.14, 0.62, 0.66         -- cool teal
+end
+
+local function onHeatTileEnter(self)
+    local h = self._heat
+    if not h then return end
+    -- Re-evaluate on hover so the tooltip always reflects the latest AH prices
+    local heatDB = AM.region and AM.region.farmHeat
+    local zoneMap = (type(heatDB) == "table") and heatDB[h.mapID] or nil
+    local raw = (type(zoneMap) == "table") and zoneMap[h.gx .. ":" .. h.gy] or nil
+    if raw and AM.MobLoot and AM.MobLoot.EvaluateHeatCell then
+        local okE, live = pcall(AM.MobLoot.EvaluateHeatCell, h.mapID, raw)
+        if okE and live then h = live end
+    end
+
+    local zName = (h.zone and h.zone ~= "") and h.zone or (self._viewedName or "Zone")
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(zName .. " — Farm Heat", 0.96, 0.62, 0.04)
+    GameTooltip:AddDoubleLine("Grid Cell:", string.format("[%d, %d] · ~(%.0f, %.0f)", h.gx, h.gy, h.cx * 100, h.cy * 100),
+        0.75, 0.82, 0.90, 0.85, 0.90, 0.95)
+    GameTooltip:AddDoubleLine("Live Silver/hr:", AM.Core.FormatGoldColored(h.dampedCopperPerHr, true) .. " / hr",
+        0.75, 0.82, 0.90, 1.00, 0.84, 0.00)
+    if h.confidence < 1 then
+        GameTooltip:AddDoubleLine("Raw (unconfirmed):", AM.Core.FormatGoldColored(h.rawCopperPerHr, true) .. " / hr",
+            0.75, 0.82, 0.90, 0.58, 0.64, 0.72)
+    end
+    GameTooltip:AddDoubleLine("Kills / hr:", string.format("%.0f", h.killsPerHr), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+    GameTooltip:AddDoubleLine("Logged:", string.format("%d kills · %dm", h.kills, math.floor((h.activeSec or 0) / 60 + 0.5)),
+        0.75, 0.82, 0.90, 0.85, 0.90, 0.95)
+    local cr = (h.confidence >= 1) and 0.20 or 0.96
+    local cg = (h.confidence >= 1) and 0.85 or 0.62
+    local cb = (h.confidence >= 1) and 0.56 or 0.04
+    GameTooltip:AddDoubleLine("Confidence:", string.format("%d%%", math.floor(h.confidence * 100 + 0.5)), 0.75, 0.82, 0.90, cr, cg, cb)
+    if type(h.topMobs) == "table" and #h.topMobs > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Top Mobs Here (live EV / kill):", 0.58, 0.64, 0.72)
+        for i = 1, #h.topMobs do
+            local m = h.topMobs[i]
+            GameTooltip:AddDoubleLine(string.format("  %s (%dx)", tostring(m.name), m.kills or 0),
+                AM.Core.FormatGoldColored(m.ev or 0, true), 0.85, 0.90, 0.95, 0.20, 0.83, 0.60)
+        end
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Recomputed live from current AH prices.", 0.50, 0.58, 0.68, true)
+    GameTooltip:Show()
+end
+
 local function ensureNodeMapFrames()
     if not WorldMapFrame or not WorldMapFrame.GetCanvas then return false end
     local canvas = WorldMapFrame:GetCanvas()
@@ -111,10 +198,18 @@ local function ensureNodeMapFrames()
         nodeMapOverlay = ov
     end
 
+    if not nodeHeatOverlay then
+        local hov = CreateFrame("Frame", "AzMetFarmHeatOverlay", canvas)
+        hov:SetAllPoints(canvas)
+        hov:SetFrameLevel(HEAT_TILE_LEVEL)
+        hov:EnableMouse(false)
+        nodeHeatOverlay = hov
+    end
+
     if not nodeMapToolbar then
         local host = WorldMapFrame.ScrollContainer or WorldMapFrame
         local bar = CreateFrame("Frame", "AzMetNodeMapToolbar", host, "BackdropTemplate")
-        bar:SetSize(376, 24)
+        bar:SetSize(424, 24)
         bar:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -10, 10)
         bar:SetFrameStrata("HIGH")
         bar:SetFrameLevel(200)
@@ -154,6 +249,22 @@ local function ensureNodeMapFrames()
             prev = b
         end
 
+        -- Independent Farm Heatmap toggle (does not change the node mode above)
+        local hb = CreateFrame("Button", nil, bar, "BackdropTemplate")
+        hb:SetSize(38, 16)
+        hb:SetPoint("LEFT", prev, "RIGHT", 7, 0)
+        styleNodeBox(hb, { 0.075, 0.106, 0.149, 0.95 }, { 0.130, 0.195, 0.275, 1 })
+        local hfs = hb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        hfs:SetPoint("CENTER")
+        hfs:SetFont(STANDARD_TEXT_FONT, 8, "")
+        hfs:SetText("HEAT")
+        hb._label = hfs
+        hb:SetScript("OnClick", onHeatToggleClick)
+        hb:SetScript("OnEnter", onHeatToggleEnter)
+        hb:SetScript("OnLeave", hideNodeTooltip)
+        bar._heatBtn = hb
+        prev = hb
+
         local stat = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         stat:SetPoint("LEFT", prev, "RIGHT", 6, 0)
         stat:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
@@ -166,10 +277,6 @@ local function ensureNodeMapFrames()
         nodeMapToolbar = bar
     end
     return true
-end
-
-local function hideNodeTooltip()
-    GameTooltip:Hide()
 end
 
 local function onNodePinEnter(self)
@@ -252,9 +359,96 @@ local function onNodeBubbleClick(self)
     end
 end
 
+-- Pooled translucent 20x20 Farm Heatmap tiles (independent of the node mode; hidden when unused)
+local function renderFarmHeat()
+    for _, t in ipairs(nodeHeatTiles) do t:Hide() end
+    if not nodeHeatOverlay then return 0 end
+    if not isFarmHeatOn() or not (AM.MobLoot and AM.MobLoot.GetZoneHeatMap) then
+        nodeHeatOverlay:Hide()
+        return 0
+    end
+
+    local canvas = WorldMapFrame:GetCanvas()
+    local cw = canvas and canvas:GetWidth() or 0
+    local ch = canvas and canvas:GetHeight() or 0
+    local viewedMapID = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID() or nil
+    if cw <= 10 or ch <= 10 or not viewedMapID then
+        nodeHeatOverlay:Hide()
+        return 0
+    end
+
+    local okH, cells, zoneMax = pcall(AM.MobLoot.GetZoneHeatMap, viewedMapID)
+    if not okH or type(cells) ~= "table" or #cells == 0 then
+        nodeHeatOverlay:Hide()
+        return 0
+    end
+
+    local viewedName = ""
+    if C_Map and C_Map.GetMapInfo then
+        local okI, mapInfo = pcall(C_Map.GetMapInfo, viewedMapID)
+        if okI and type(mapInfo) == "table" and type(mapInfo.name) == "string" then viewedName = mapInfo.name end
+    end
+
+    nodeHeatOverlay:SetFrameLevel(HEAT_TILE_LEVEL)
+    nodeHeatOverlay:Show()
+
+    local scaleMax = math.max(tonumber(zoneMax) or 0, HEAT_SCALE_FLOOR)
+    local tw, th = cw / HEAT_GRID, ch / HEAT_GRID
+    for idx, h in ipairs(cells) do
+        local t = nodeHeatTiles[idx]
+        if not t then
+            t = CreateFrame("Frame", nil, nodeHeatOverlay)
+            t:SetFrameLevel(HEAT_TILE_LEVEL)
+            -- Hover-only: clicks pass through so Ctrl+Click map pins & map zoom keep working
+            if t.SetMouseMotionEnabled and t.SetMouseClickEnabled then
+                t:SetMouseMotionEnabled(true)
+                t:SetMouseClickEnabled(false)
+            else
+                t:EnableMouse(true)
+            end
+            local fill = t:CreateTexture(nil, "BACKGROUND")
+            fill:SetPoint("TOPLEFT", 1, -1)
+            fill:SetPoint("BOTTOMRIGHT", -1, 1)
+            fill:SetTexture("Interface\\Buttons\\WHITE8x8")
+            t._fill = fill
+            t:SetScript("OnEnter", onHeatTileEnter)
+            t:SetScript("OnLeave", hideNodeTooltip)
+            nodeHeatTiles[idx] = t
+        end
+
+        local ratio = (h.dampedCopperPerHr or 0) / scaleMax
+        local fr, fg, fb = heatTileColor(ratio)
+        local alpha = 0.20 + math.min(1, ratio) * 0.28
+        t:ClearAllPoints()
+        t:SetSize(tw, th)
+        t:SetPoint("CENTER", nodeHeatOverlay, "TOPLEFT", h.cx * cw, -(h.cy * ch))
+        t:SetFrameLevel(HEAT_TILE_LEVEL)
+        t._fill:SetVertexColor(fr, fg, fb, alpha)
+        t._heat = h
+        t._viewedName = viewedName
+        t:Show()
+    end
+    return #cells
+end
+
+function NodeMap.ToggleFarmHeat()
+    if not AM.db then return false end
+    AM.db.showFarmHeat = not isFarmHeatOn()
+    NodeMap.Refresh()
+    return AM.db.showFarmHeat
+end
+
 function NodeMap.Refresh()
     if not AM.region or not WorldMapFrame or not WorldMapFrame:IsShown() then return end
     if not ensureNodeMapFrames() then return end
+
+    if nodeMapToolbar and nodeMapToolbar._heatBtn then
+        local hOn = isFarmHeatOn()
+        styleNodeBox(nodeMapToolbar._heatBtn, hOn and { 0.24, 0.15, 0.03, 1 } or { 0.075, 0.106, 0.149, 0.95 },
+            hOn and { 0.961, 0.620, 0.043, 1 } or { 0.130, 0.195, 0.275, 1 })
+        nodeMapToolbar._heatBtn._label:SetTextColor(hOn and 0.96 or 0.88, hOn and 0.62 or 0.92, hOn and 0.04 or 0.96, 1)
+    end
+    renderFarmHeat()
 
     local mode = (AM.settings and AM.settings.nodeMapMode) or "ALL"
     if nodeMapToolbar and nodeMapToolbar._btns then

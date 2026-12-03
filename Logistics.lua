@@ -189,14 +189,174 @@ function Logistics.GetVendorFloorItems()
 end
 
 -- =========================================================================
+-- 2b. PER-CHARACTER PRODUCTION PROFESSION KEEPERS (Own Crafting Mats)
+-- =========================================================================
+-- Primary crafting professions only; gathering (Mining/Herbalism/Skinning) and
+-- secondary skills (Cooking/First Aid/Fishing/Archaeology) are intentionally excluded.
+local PROD_PROF_BY_SKILLLINE = {
+    [333] = "ENCHANTING",
+    [171] = "ALCHEMY",
+    [164] = "BLACKSMITHING",
+    [202] = "ENGINEERING",
+    [165] = "LEATHERWORKING",
+    [197] = "TAILORING",
+    [755] = "JEWELCRAFTING",
+    [773] = "INSCRIPTION",
+}
+
+local PROD_PROF_BY_NAME = {
+    enchanting     = "ENCHANTING",
+    alchemy        = "ALCHEMY",
+    blacksmithing  = "BLACKSMITHING",
+    engineering    = "ENGINEERING",
+    leatherworking = "LEATHERWORKING",
+    tailoring      = "TAILORING",
+    jewelcrafting  = "JEWELCRAFTING",
+    inscription    = "INSCRIPTION",
+}
+
+local PROD_PROF_DISPLAY = {
+    ENCHANTING     = "Enchanting",
+    ALCHEMY        = "Alchemy",
+    BLACKSMITHING  = "Blacksmithing",
+    ENGINEERING    = "Engineering",
+    LEATHERWORKING = "Leatherworking",
+    TAILORING      = "Tailoring",
+    JEWELCRAFTING  = "Jewelcrafting",
+    INSCRIPTION    = "Inscription",
+}
+
+-- Deterministic display order for tooltips
+local PROD_PROF_ORDER = {
+    "ENCHANTING", "ALCHEMY", "BLACKSMITHING", "ENGINEERING",
+    "LEATHERWORKING", "TAILORING", "JEWELCRAFTING", "INSCRIPTION",
+}
+
+-- Tradeskill (classID 7) subclasses each profession consumes. ENCHANTING also
+-- matches DE_MAT_NAMES (checked separately in isOwnProfMat).
+local PROF_MAT_SUBCLASSES = {
+    ENCHANTING     = { [12] = true },
+    ALCHEMY        = { [9] = true },
+    BLACKSMITHING  = { [7] = true },
+    ENGINEERING    = { [1] = true, [2] = true, [3] = true, [7] = true },
+    LEATHERWORKING = { [6] = true },
+    TAILORING      = { [5] = true },
+    JEWELCRAFTING  = { [4] = true, [7] = true },
+    INSCRIPTION    = { [9] = true, [16] = true },
+}
+
+local function isSecretVal(v)
+    return issecretvalue and issecretvalue(v)
+end
+
+local function profKeyFromName(name)
+    if type(name) ~= "string" or name == "" or isSecretVal(name) then return nil end
+    return PROD_PROF_BY_NAME[name:lower()]
+end
+
+local function getItemClassInfo(itemID)
+    local classID, subClassID
+    if C_Item and C_Item.GetItemInfoInstant then
+        local ok, _, _, _, _, _, c, sc = pcall(C_Item.GetItemInfoInstant, itemID)
+        if ok then classID, subClassID = c, sc end
+    elseif GetItemInfoInstant then
+        local ok, _, _, _, _, _, c, sc = pcall(GetItemInfoInstant, itemID)
+        if ok then classID, subClassID = c, sc end
+    end
+    if isSecretVal(classID) or isSecretVal(subClassID) then return nil, nil end
+    return classID, subClassID
+end
+
+-- Returns (activeMap, displayNames): activeMap = { ENCHANTING = true, ... },
+-- displayNames = ordered list ("Enchanting", ...). Both empty when no production profs.
+local function getOwnProductionProfessions()
+    local active, names = {}, {}
+
+    if GetProfessions then
+        local okP, prof1, prof2 = pcall(GetProfessions)
+        if okP then
+            local idxs = { prof1, prof2 } -- primary slots only; never arch/fish/cook/firstAid
+            for i = 1, 2 do
+                local idx = idxs[i]
+                if idx and not isSecretVal(idx) and GetProfessionInfo then
+                    local okI, pName, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, idx)
+                    if okI then
+                        local key = nil
+                        if type(skillLine) == "number" and not isSecretVal(skillLine) then
+                            key = PROD_PROF_BY_SKILLLINE[skillLine]
+                        end
+                        key = key or profKeyFromName(pName)
+                        if key then active[key] = true end
+                    end
+                end
+            end
+        end
+    elseif GetNumSkillLines and GetSkillLineInfo then
+        -- Classic fallback: entries between the "Professions" header and the next header
+        local okN, n = pcall(GetNumSkillLines)
+        n = (okN and type(n) == "number" and not isSecretVal(n)) and n or 0
+        local profHeader = (TRADE_SKILLS and type(TRADE_SKILLS) == "string") and TRADE_SKILLS:lower() or nil
+        local inProf = false
+        for i = 1, n do
+            local okS, sName, isHeader = pcall(GetSkillLineInfo, i)
+            if okS and type(sName) == "string" and not isSecretVal(sName) then
+                if isHeader then
+                    if inProf then break end
+                    local h = sName:lower()
+                    inProf = (h == "professions" or h == profHeader)
+                elseif inProf then
+                    local key = PROD_PROF_BY_NAME[sName:lower()]
+                    if key then active[key] = true end
+                end
+            end
+        end
+    end
+
+    for _, key in ipairs(PROD_PROF_ORDER) do
+        if active[key] then table.insert(names, PROD_PROF_DISPLAY[key]) end
+    end
+    return active, names
+end
+
+local function isKeepOwnProfMatsOn()
+    return AM.settings == nil or AM.settings.keepOwnProfMats ~= false
+end
+
+local function isOwnProfMat(itemID, activeProfs)
+    if not itemID or not isKeepOwnProfMatsOn() then return false end
+    if type(activeProfs) ~= "table" or next(activeProfs) == nil then return false end
+
+    local classID, subClassID = getItemClassInfo(itemID)
+    -- Never hold back equipment (Weapon 2 / Armor 4), even if an id table says otherwise
+    if classID == 2 or classID == 4 then return false end
+
+    if activeProfs.ENCHANTING and AM.Stats and type(AM.Stats.DE_MAT_NAMES) == "table" and AM.Stats.DE_MAT_NAMES[itemID] then
+        return true
+    end
+    if classID ~= 7 or subClassID == nil then return false end
+    for key in pairs(activeProfs) do
+        local subs = PROF_MAT_SUBCLASSES[key]
+        if subs and subs[subClassID] then return true end
+    end
+    return false
+end
+
+Logistics.GetOwnProductionProfessions = getOwnProductionProfessions
+Logistics.IsOwnProfMat = isOwnProfMat
+
+-- =========================================================================
 -- 3. BANK-ALT MAIL LOOT QUEUE (Non-Soulbound AH-Worthy Items)
 -- =========================================================================
+-- Returns (list, skippedProfCount, profNames). Extra returns are optional for callers.
 function Logistics.GetMailLootItems()
     local list = {}
-    if not C_Container or not C_Container.GetContainerNumSlots then return list end
+    local activeProfs, profNames = getOwnProductionProfessions()
+    local skippedProf = 0
+    if not C_Container or not C_Container.GetContainerNumSlots then return list, skippedProf, profNames end
 
     local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or 4)
     local ignored = (AM.settings and AM.settings.ignoredSell) or {}
+    local keepProf = isKeepOwnProfMatsOn() and next(activeProfs) ~= nil
 
     for bag = 0, maxBag do
         local slots = C_Container.GetContainerNumSlots(bag) or 0
@@ -218,20 +378,24 @@ function Logistics.GetMailLootItems()
                             end
                         end
                         if not isVendorFloor then
-                            table.insert(list, {
-                                bag = bag,
-                                slot = slot,
-                                id = itemID,
-                                name = name or ("Item #" .. itemID),
-                                qty = (cinfo and cinfo.stackCount) or 1,
-                            })
+                            if keepProf and isOwnProfMat(itemID, activeProfs) then
+                                skippedProf = skippedProf + 1
+                            else
+                                table.insert(list, {
+                                    bag = bag,
+                                    slot = slot,
+                                    id = itemID,
+                                    name = name or ("Item #" .. itemID),
+                                    qty = (cinfo and cinfo.stackCount) or 1,
+                                })
+                            end
                         end
                     end
                 end
             end
         end
     end
-    return list
+    return list, skippedProf, profNames
 end
 
 -- =========================================================================
@@ -542,6 +706,27 @@ end
 -- 6. BANK-ALT MAIL DUMPER (Docked on SendMailFrame)
 -- =========================================================================
 local mailBar = nil
+local MAILBAR_W = 286
+local MAIL_PROFBTN_W = 62
+local MAIL_PROFBTN_GAP = 4
+
+-- Re-anchor the Bank Alt label so it truncates before the leftmost button instead of overlapping
+local function layoutMailBar(showProf)
+    local bar = mailBar
+    if not bar or bar._profShown == showProf then return end
+    bar._profShown = showProf
+    if showProf then
+        bar:SetWidth(MAILBAR_W + MAIL_PROFBTN_W + MAIL_PROFBTN_GAP)
+        bar._profBtn:Show()
+    else
+        bar:SetWidth(MAILBAR_W)
+        bar._profBtn:Hide()
+    end
+    local leftmost = showProf and bar._profBtn or bar._setBtn
+    bar._altLbl:ClearAllPoints()
+    bar._altLbl:SetPoint("LEFT", bar, "LEFT", 8, 0)
+    bar._altLbl:SetPoint("RIGHT", leftmost, "LEFT", -4, 0)
+end
 
 local function updateMailBar()
     if not mailBar or not SendMailFrame then return end
@@ -551,15 +736,81 @@ local function updateMailBar()
     else
         mailBar._altLbl:SetText("Bank Alt: |cfff59e0b(not set)|r")
     end
-    local items = Logistics.GetMailLootItems()
+    local items, skipped, profNames = Logistics.GetMailLootItems()
     mailBar._loadBtn._label:SetText(string.format("Load AH Loot (%d)", #items))
+
+    local hasProfs = type(profNames) == "table" and #profNames > 0
+    layoutMailBar(hasProfs)
+    if hasProfs then
+        local pb = mailBar._profBtn
+        if isKeepOwnProfMatsOn() then
+            pb._label:SetText("Prof: KEEP")
+            pb._label:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+            pb:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+        else
+            pb._label:SetText("Prof: SEND")
+            pb._label:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            pb:SetBackdropBorderColor(COLORS.border[1], COLORS.border[2], COLORS.border[3], 1)
+        end
+    end
+end
+
+-- Hoisted Mail bar handlers (assigned once in ensureMailBar)
+local function mailTooltip_OnLeave()
+    GameTooltip:Hide()
+end
+
+local function mailLoadBtn_OnEnter(self)
+    local items, skipped, profNames = Logistics.GetMailLootItems()
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Load AH Loot for Bank Alt", 0.22, 0.74, 0.97)
+    GameTooltip:AddLine("Attaches up to 12 non-soulbound AH-worthy items.", 0.85, 0.90, 0.95)
+    GameTooltip:AddLine("Skips SELL-ignored keepers and confirmed Vendor Floor items.", 0.58, 0.64, 0.72)
+    if type(profNames) == "table" and #profNames > 0 then
+        local profStr = table.concat(profNames, ", ")
+        if isKeepOwnProfMatsOn() then
+            GameTooltip:AddLine("Auto-keeping mats for: " .. profStr, 0.22, 0.74, 0.97, true)
+            GameTooltip:AddLine(string.format("Held back in bags: %d stack(s)", skipped or 0), 0.96, 0.62, 0.04)
+        else
+            GameTooltip:AddLine("Prof mats: SEND (" .. profStr .. " mats will be mailed)", 0.58, 0.64, 0.72, true)
+        end
+    end
+    GameTooltip:AddLine("Eligible stacks in bags: " .. #items, 0.20, 0.83, 0.60)
+    GameTooltip:Show()
+end
+
+local function mailProfBtn_OnEnter(self)
+    local _, skipped, profNames = Logistics.GetMailLootItems()
+    local on = isKeepOwnProfMatsOn()
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Keep Own Profession Mats", 0.22, 0.74, 0.97)
+    GameTooltip:AddDoubleLine("This character:", table.concat(profNames or {}, ", "), 0.58, 0.64, 0.72, 0.89, 0.91, 0.94)
+    if on then
+        GameTooltip:AddDoubleLine("Mode:", "KEEP", 0.58, 0.64, 0.72, 0.22, 0.74, 0.97)
+        GameTooltip:AddLine("Load AH Loot skips trade goods your crafting professions use.", 0.85, 0.90, 0.95, true)
+        GameTooltip:AddLine(string.format("Held back in bags: %d stack(s)", skipped or 0), 0.96, 0.62, 0.04)
+    else
+        GameTooltip:AddDoubleLine("Mode:", "SEND", 0.58, 0.64, 0.72, 0.58, 0.64, 0.72)
+        GameTooltip:AddLine("Profession mats are loaded like any other AH loot.", 0.85, 0.90, 0.95, true)
+    end
+    GameTooltip:AddLine("Click to toggle (account-wide setting).", 0.45, 0.52, 0.60)
+    GameTooltip:Show()
+end
+
+local function mailProfBtn_OnClick(self)
+    if not AM.settings then AM.settings = {} end
+    AM.settings.keepOwnProfMats = not isKeepOwnProfMatsOn()
+    print("|cff38bdf8[Azeroth Meteorology]|r Own profession mats: " ..
+        (AM.settings.keepOwnProfMats and "KEEP (skipped by Load AH Loot)" or "SEND (loaded like other loot)"))
+    updateMailBar()
+    if GameTooltip.IsOwned and GameTooltip:IsOwned(self) then mailProfBtn_OnEnter(self) end
 end
 
 local function ensureMailBar()
     if not SendMailFrame then return end
     if not mailBar then
         local bar = CreateFrame("Frame", "AMSendMailBar", SendMailFrame, "BackdropTemplate")
-        bar:SetSize(286, 28)
+        bar:SetSize(MAILBAR_W, 28)
         bar:SetPoint("TOPLEFT", SendMailFrame, "BOTTOMLEFT", 18, 4)
         bar:SetFrameLevel(SendMailFrame:GetFrameLevel() + 25)
         styleBox(bar, COLORS.bg, COLORS.cyan)
@@ -567,6 +818,8 @@ local function ensureMailBar()
         local altLbl = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         altLbl:SetPoint("LEFT", 8, 0)
         altLbl:SetFont(STANDARD_TEXT_FONT, 10, "")
+        altLbl:SetJustifyH("LEFT")
+        if altLbl.SetWordWrap then altLbl:SetWordWrap(false) end
         bar._altLbl = altLbl
 
         local loadBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
@@ -591,6 +844,21 @@ local function ensureMailBar()
         sTxt:SetText("Set")
         bar._setBtn = setBtn
 
+        -- Own-profession-mats toggle (shown only on characters with a primary production profession)
+        local profBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
+        profBtn:SetSize(MAIL_PROFBTN_W, 20)
+        profBtn:SetPoint("RIGHT", setBtn, "LEFT", -MAIL_PROFBTN_GAP, 0)
+        styleBox(profBtn, COLORS.panel, COLORS.border)
+        local pTxt = profBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        pTxt:SetPoint("CENTER", 0, 0)
+        pTxt:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+        profBtn._label = pTxt
+        profBtn:SetScript("OnEnter", mailProfBtn_OnEnter)
+        profBtn:SetScript("OnLeave", mailTooltip_OnLeave)
+        profBtn:SetScript("OnClick", mailProfBtn_OnClick)
+        profBtn:Hide()
+        bar._profBtn = profBtn
+
         setBtn:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine("Save Bank Alt Name", 0.22, 0.74, 0.97)
@@ -611,16 +879,8 @@ local function ensureMailBar()
             end
         end)
 
-        loadBtn:SetScript("OnEnter", function(self)
-            local items = Logistics.GetMailLootItems()
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Load AH Loot for Bank Alt", 0.22, 0.74, 0.97)
-            GameTooltip:AddLine("Attaches up to 12 non-soulbound AH-worthy items.", 0.85, 0.90, 0.95)
-            GameTooltip:AddLine("Skips SELL-ignored keepers and confirmed Vendor Floor items.", 0.58, 0.64, 0.72)
-            GameTooltip:AddLine("Eligible stacks in bags: " .. #items, 0.20, 0.83, 0.60)
-            GameTooltip:Show()
-        end)
-        loadBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        loadBtn:SetScript("OnEnter", mailLoadBtn_OnEnter)
+        loadBtn:SetScript("OnLeave", mailTooltip_OnLeave)
         loadBtn:SetScript("OnClick", function()
             local alt = (AM.settings and AM.settings.bankAlt) or ""
             if alt ~= "" and SendMailNameEditBox then
@@ -1362,6 +1622,7 @@ safeRegEvent("BANK_TABS_CHANGED")
 safeRegEvent("MAIL_SHOW")
 safeRegEvent("MAIL_SEND_INFO_UPDATE")
 safeRegEvent("MAIL_SEND_SUCCESS")
+safeRegEvent("SKILL_LINES_CHANGED")
 
 logFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_ENTERING_WORLD" then
@@ -1395,6 +1656,9 @@ logFrame:SetScript("OnEvent", function(_, event)
         C_Timer.After(0.15, ensureMailBar)
     elseif event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_SEND_SUCCESS" then
         C_Timer.After(0.15, updateMailBar)
+    elseif event == "SKILL_LINES_CHANGED" then
+        -- Profession learned/unlearned while mailbox is open: re-evaluate toggle visibility + counts
+        if mailBar and SendMailFrame and SendMailFrame:IsShown() then updateMailBar() end
     end
 end)
 

@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.7.0"
+AM.VERSION = "2.8.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -268,6 +268,7 @@ function Core.InitDB()
     if s.minFloorPct == nil then s.minFloorPct = 60 end
     if type(s.ignoredSell) ~= "table" then s.ignoredSell = {} end
     if type(s.bankAlt) ~= "string" then s.bankAlt = "" end
+    if s.keepOwnProfMats == nil then s.keepOwnProfMats = true end
     if type(s.nodeMapMode) ~= "string" then s.nodeMapMode = "ALL" end
     if s.showMinimap == nil then s.showMinimap = true end
     if type(s.minimapAngle) ~= "number" then s.minimapAngle = 115 end
@@ -286,6 +287,9 @@ function Core.InitDB()
     end
     if type(db.nonDE) ~= "table" then
         db.nonDE = {}
+    end
+    if db.showFarmHeat == nil then
+        db.showFarmHeat = true
     end
     local rk = Core.GetMarketKey()
     if type(db.regions[rk]) ~= "table" then
@@ -1008,6 +1012,27 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         if AM.NodeMap and AM.NodeMap.TogglePreview then
             AM.NodeMap.TogglePreview()
         end
+    elseif cmd == "heat" or cmd == "heatmap" then
+        local sub = (rest or ""):lower()
+        if sub == "top" then
+            local ok, list = false, nil
+            if AM.MobLoot and AM.MobLoot.GetTopFarmHotspots then
+                ok, list = pcall(AM.MobLoot.GetTopFarmHotspots, 5, false)
+            end
+            if not ok or type(list) ~= "table" or #list == 0 then
+                print("|cff38bdf8[Azeroth Meteorology]|r No farm hotspots yet — kill & loot 3+ mobs in one open-world spot to light up the heatmap.")
+            else
+                print("|cff38bdf8[Azeroth Meteorology]|r Top " .. #list .. " live farm hotspots (current AH prices):")
+                for i, h in ipairs(list) do
+                    print(string.format("  %d. |cffffffff%s|r [%d,%d] ~(%.0f, %.0f) — |cffffd700%s/hr|r · %d kills · %d%% conf",
+                        i, (h.zone ~= "" and h.zone) or ("Map #" .. tostring(h.mapID)), h.gx, h.gy, h.cx * 100, h.cy * 100,
+                        Core.FormatGold(h.dampedCopperPerHr, true), h.kills, math.floor(h.confidence * 100 + 0.5)))
+                end
+            end
+        elseif AM.NodeMap and AM.NodeMap.ToggleFarmHeat then
+            local on = AM.NodeMap.ToggleFarmHeat()
+            print("|cff38bdf8[Azeroth Meteorology]|r Farm Heatmap overlay " .. (on and "ON" or "OFF") .. " (World Map, M).")
+        end
     elseif cmd == "de" or cmd == "disenchant" then
         local q = (rest or ""):lower():match("^%s*(.-)%s*$") or ""
         local matID = nil
@@ -1065,6 +1090,8 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         print("  /am keep [itemLink] — open Keepers or lock/unlock an item")
         print("  /am farm — start or stop & save a Farm G/hr session")
         print("  /am nodetest — preview Mining/Herb pins on World Map (M)")
+        print("  /am heat — toggle live Farm Heatmap (silver/hr) tiles on World Map (M)")
+        print("  /am heat top — print top 5 live farm hotspots (zone, grid, s/hr, kills, confidence)")
         print("  /am bankalt <Name> — set bank alt for Mail Dumper")
         print("  /am forget <Name> — remove a deleted alt from Assets/Gear")
         print("  /am minimap — toggle minimap ring button")
