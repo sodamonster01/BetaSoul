@@ -22,10 +22,26 @@ local lastFishingPoolPinName = nil
 local activeSession = nil
 local lootWindowCaptured = false
 
+local function isContainerNodeName(name)
+    if type(name) ~= "string" or name == "" then return false end
+    local low = name:lower()
+    return low:find("chest", 1, true) ~= nil
+        or low:find("footlocker", 1, true) ~= nil
+        or low:find("crate", 1, true) ~= nil
+        or low:find("trunk", 1, true) ~= nil
+        or low:find("lockbox", 1, true) ~= nil
+        or low:find("barrel", 1, true) ~= nil
+        or low:find("coffer", 1, true) ~= nil
+        or low:find("strongbox", 1, true) ~= nil
+        or low:find("cache", 1, true) ~= nil
+        or low:find("sack", 1, true) ~= nil
+        or low:find("basket", 1, true) ~= nil
+end
+
 local function isFishingPoolName(name)
     if type(name) ~= "string" or name == "" then return false end
     local low = name:lower()
-    if low:find("chest", 1, true) or low:find("footlocker", 1, true) or low:find("crate", 1, true) or low:find("lockbox", 1, true) then
+    if isContainerNodeName(name) then
         return false
     end
     return low:find("school", 1, true) ~= nil
@@ -260,6 +276,8 @@ local function getRecentNodeName(isFishing)
 end
 
 local function captureLootWindow()
+    -- Breaker: Mob & Node Loot Tracking (AM.settings.trackLoot) gates ALL mob/node/pin/heat/session recording
+    if AM.settings and AM.settings.trackLoot == false then return end
     if lootWindowCaptured then return end
     if not AM.region or not GetNumLootItems then return end
     local num = GetNumLootItems() or 0
@@ -416,9 +434,10 @@ local function captureLootWindow()
                     end
                 end
             elseif kind == "NODE" and objID then
-                -- Mining veins can be tapped multiple times; dedupe per open window via tappedNodeThisOpen + tap counter
-                local rec = ensureNodeRec(objID, getRecentNodeName(isFishing))
-                if rec then
+                -- Mining veins / herb nodes can be tapped multiple times; skip world chests, barrels, crates, quest containers
+                local nodeName = getRecentNodeName(isFishing)
+                local rec = (not isContainerNodeName(nodeName)) and ensureNodeRec(objID, nodeName) or nil
+                if rec and not isContainerNodeName(rec.name) then
                     local isNewVein = false
                     if not seenNodes[src.guid] then
                         seenNodeCount = seenNodeCount + 1
@@ -658,7 +677,7 @@ function MobLoot.GetRankedNodes()
     if not AM.region or type(AM.region.nodeLoot) ~= "table" then return out end
 
     for objID, rec in pairs(AM.region.nodeLoot) do
-        if type(rec) == "table" and (rec.veins or 0) > 0 then
+        if type(rec) == "table" and (rec.veins or 0) > 0 and not isContainerNodeName(rec.name) then
             out.totalTypes = out.totalTypes + 1
             out.totalVeins = out.totalVeins + rec.veins
             local totalVal, topDrops = evaluateDropTable(rec.drops, rec.veins)
@@ -696,7 +715,7 @@ function MobLoot.EvaluateNodeByName(nodeName)
     local displayName = needle
 
     for _, rec in pairs(AM.region.nodeLoot) do
-        if type(rec) == "table" and (rec.veins or 0) > 0 and type(rec.name) == "string" then
+        if type(rec) == "table" and (rec.veins or 0) > 0 and type(rec.name) == "string" and not isContainerNodeName(rec.name) then
             if rec.name:lower() == lowerNeedle then
                 displayName = rec.name
                 totalVeins = totalVeins + rec.veins

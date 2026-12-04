@@ -26,6 +26,12 @@ local function isFarmHeatOn()
     return not (AM.db and AM.db.showFarmHeat == false)
 end
 
+-- Breaker: World Map Node Pins master switch (pins + continent badges + AM NODES toolbar).
+-- nodeMapMode (ALL/ORE/HERB/FISH/OFF) stays the in-map sub-filter and is preserved while OFF.
+local function isNodeMapOn()
+    return not (AM.settings and AM.settings.showNodeMap == false)
+end
+
 local function isSecret(v)
     return issecretvalue and issecretvalue(v)
 end
@@ -435,6 +441,7 @@ function NodeMap.ToggleFarmHeat()
     if not AM.db then return false end
     AM.db.showFarmHeat = not isFarmHeatOn()
     NodeMap.Refresh()
+    AM.Notify("BREAKERS_SYNC")
     return AM.db.showFarmHeat
 end
 
@@ -449,6 +456,14 @@ function NodeMap.Refresh()
         nodeMapToolbar._heatBtn._label:SetTextColor(hOn and 0.96 or 0.88, hOn and 0.62 or 0.92, hOn and 0.04 or 0.96, 1)
     end
     renderFarmHeat()
+
+    if not isNodeMapOn() then
+        for _, p in ipairs(nodeMapPins) do p:Hide() end
+        for _, b in ipairs(nodeMapBubbles) do b:Hide() end
+        if nodeMapOverlay then nodeMapOverlay:Hide() end
+        if nodeMapToolbar then nodeMapToolbar:Hide() end
+        return
+    end
 
     local mode = (AM.settings and AM.settings.nodeMapMode) or "ALL"
     if nodeMapToolbar and nodeMapToolbar._btns then

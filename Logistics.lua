@@ -15,6 +15,11 @@ local COLORS = {
     muted   = { 0.58, 0.64, 0.72 },
 }
 
+-- Breaker Panel switch reader (nil/true = ON; only an explicit false turns a module OFF)
+local function isBreakerOn(key)
+    return not (AM.settings and AM.settings[key] == false)
+end
+
 local function styleBox(f, bg, border)
     if not f or not f.SetBackdrop then return end
     f:SetBackdrop({
@@ -473,14 +478,26 @@ local function updateBagPills()
         return
     end
     pendingBagUpdate = false
-    local gains = Logistics.GetBagFutureGains()
-    local label = "|cff64748bBag:|r |cff34d399+" .. AM.Core.FormatGold(gains.total, true) .. "|r"
+    -- Breakers: Bag Gains Pill (showBagPill) + Bag Drop Helper (showDropHelper)
+    local pillOn = isBreakerOn("showBagPill")
+    local dropOn = isBreakerOn("showDropHelper")
     for _, pill in ipairs(bagPills) do
-        if pill and pill._txt then
-            pill._txt:SetText(label)
-            pill._gains = gains
+        if pill then pill:SetShown(pillOn) end
+    end
+    for _, db in ipairs(dropBtns) do
+        if db then db:SetShown(dropOn) end
+    end
+    if pillOn and #bagPills > 0 then
+        local gains = Logistics.GetBagFutureGains()
+        local label = "|cff64748bBag:|r |cff34d399+" .. AM.Core.FormatGold(gains.total, true) .. "|r"
+        for _, pill in ipairs(bagPills) do
+            if pill and pill._txt then
+                pill._txt:SetText(label)
+                pill._gains = gains
+            end
         end
     end
+    if not dropOn or #dropBtns == 0 then return end
     local drops = Logistics.GetLowestDropCandidates()
     local n = #drops
     for _, db in ipairs(dropBtns) do
@@ -545,6 +562,7 @@ local function attachDropButton(parentFrame, searchBox)
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     b:SetScript("OnClick", function()
+        if not isBreakerOn("showDropHelper") then return end
         if InCombatLockdown and InCombatLockdown() then
             print("|cff38bdf8[Azeroth Meteorology]|r Cannot delete items in combat.")
             return
@@ -634,7 +652,12 @@ end
 local merchBtn = nil
 
 local function updateMerchantButton()
-    if not merchBtn or not MerchantFrame or not MerchantFrame:IsShown() then return end
+    if not merchBtn then return end
+    if not isBreakerOn("showMerchantFloor") then
+        merchBtn:Hide()
+        return
+    end
+    if not MerchantFrame or not MerchantFrame:IsShown() then return end
     local items = Logistics.GetVendorFloorItems()
     merchBtn._items = items
     merchBtn._label:SetText(string.format("AM Floor (%d)", #items))
@@ -649,6 +672,10 @@ end
 
 local function ensureMerchantButton()
     if not MerchantFrame then return end
+    if not isBreakerOn("showMerchantFloor") then
+        if merchBtn then merchBtn:Hide() end
+        return
+    end
     if not merchBtn then
         local b = CreateFrame("Button", "AMMerchantFloorBtn", MerchantFrame, "BackdropTemplate")
         b:SetSize(96, 22)
@@ -730,6 +757,10 @@ end
 
 local function updateMailBar()
     if not mailBar or not SendMailFrame then return end
+    if not isBreakerOn("showMailBar") then
+        mailBar:Hide()
+        return
+    end
     local alt = (AM.settings and AM.settings.bankAlt) or ""
     if alt ~= "" then
         mailBar._altLbl:SetText("Bank Alt: |cff38bdf8" .. alt .. "|r")
@@ -804,10 +835,15 @@ local function mailProfBtn_OnClick(self)
         (AM.settings.keepOwnProfMats and "KEEP (skipped by Load AH Loot)" or "SEND (loaded like other loot)"))
     updateMailBar()
     if GameTooltip.IsOwned and GameTooltip:IsOwned(self) then mailProfBtn_OnEnter(self) end
+    AM.Notify("BREAKERS_SYNC")
 end
 
 local function ensureMailBar()
     if not SendMailFrame then return end
+    if not isBreakerOn("showMailBar") then
+        if mailBar then mailBar:Hide() end
+        return
+    end
     if not mailBar then
         local bar = CreateFrame("Frame", "AMSendMailBar", SendMailFrame, "BackdropTemplate")
         bar:SetSize(MAILBAR_W, 28)
@@ -1028,7 +1064,12 @@ local bankFloodBtn = nil
 local bankWorthBtn = nil
 
 local function updateBankWorthBtn()
-    if not bankWorthBtn or not BankFrame or not BankFrame:IsShown() then return end
+    if not bankWorthBtn then return end
+    if not isBreakerOn("showBankButtons") then
+        bankWorthBtn:Hide()
+        return
+    end
+    if not BankFrame or not BankFrame:IsShown() then return end
     local items = Logistics.GetWorthBankItems(0)
     bankWorthBtn._items = items
     bankWorthBtn._label:SetText(string.format("Worth (%d)", #items))
@@ -1042,7 +1083,12 @@ local function updateBankWorthBtn()
 end
 
 local function updateBankFloodBtn()
-    if not bankFloodBtn or not BankFrame or not BankFrame:IsShown() then return end
+    if not bankFloodBtn then return end
+    if not isBreakerOn("showBankButtons") then
+        bankFloodBtn:Hide()
+        return
+    end
+    if not BankFrame or not BankFrame:IsShown() then return end
     local items = Logistics.GetFloodedBagItems(-10)
     bankFloodBtn._items = items
     bankFloodBtn._label:SetText(string.format("Flood (%d)", #items))
@@ -1057,6 +1103,11 @@ end
 
 local function ensureBankFloodBtn()
     if not BankFrame then return end
+    if not isBreakerOn("showBankButtons") then
+        if bankFloodBtn then bankFloodBtn:Hide() end
+        if bankWorthBtn then bankWorthBtn:Hide() end
+        return
+    end
     if not bankFloodBtn then
         local b = CreateFrame("Button", "AMBankFloodBtn", BankFrame, "BackdropTemplate")
         b:SetSize(82, 22)
@@ -1602,6 +1653,40 @@ function Logistics.DebugBagValues()
                 name, #btns, valued, tostring(fr._amValWatcher ~= nil)))
             for _, line in ipairs(sampleLines) do print(line) end
         end
+    end
+end
+
+-- =========================================================================
+-- BREAKER PANEL: apply Logistics switches immediately (called by UI Breaker Panel)
+-- Bag Gains Pill, Bag Drop Helper, Merchant Floor, Bank Flood/Worth, Mail bar, Prof Auto-Keepers
+-- =========================================================================
+function Logistics.ApplyBreakers()
+    -- Bag frame children: never create/restyle BackdropTemplate frames on ContainerFrames in combat;
+    -- updateBagPills() self-defers to PLAYER_REGEN_ENABLED via pendingBagUpdate.
+    if InCombatLockdown and InCombatLockdown() then
+        updateBagPills()
+    else
+        ensureBagPills()
+    end
+
+    if isBreakerOn("showMerchantFloor") then
+        if MerchantFrame and MerchantFrame:IsShown() then ensureMerchantButton() end
+    elseif merchBtn then
+        merchBtn:Hide()
+    end
+
+    if isBreakerOn("showBankButtons") then
+        if BankFrame and BankFrame:IsShown() then ensureBankFloodBtn() end
+    else
+        if bankFloodBtn then bankFloodBtn:Hide() end
+        if bankWorthBtn then bankWorthBtn:Hide() end
+    end
+
+    -- Mail bar visibility + Prof: KEEP/SEND label & Load AH Loot count (keepOwnProfMats)
+    if isBreakerOn("showMailBar") then
+        if SendMailFrame and SendMailFrame:IsShown() then ensureMailBar() end
+    elseif mailBar then
+        mailBar:Hide()
     end
 end
 

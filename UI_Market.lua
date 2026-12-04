@@ -2001,11 +2001,21 @@ local function refreshMarket(p)
         p._selectedItemName = nil
         p._itemIcon:SetTexture(133784)
         p._itemTitle:SetText("Gathering Basket Index (Base 100)")
-        p._itemSub:SetText(an.current and string.format("Index: %.1f  ·  %d composite points  ·  Equal-weighted watchlist", an.current, an.nTotal) or "Track items & scan AH to build your basket index")
+        p._itemSub:SetText(an.current and string.format("Index: %.1f  ·  %d composite points  ·  Trimmed equal-weight watchlist", an.current, an.nTotal) or "Track items & scan AH to build your basket index")
         if p._alertBtn then p._alertBtn:Hide() end
         if p._findBtn then p._findBtn:Hide() end
         if p._alertPop then p._alertPop:Hide() end
+        if p._baroReceipt then
+            p._baroReceipt:ClearAllPoints()
+            p._baroReceipt:SetPoint("BOTTOMLEFT", 10, 5)
+            p._baroReceipt:SetPoint("RIGHT", p._baroReceipt:GetParent(), "RIGHT", -10, 0)
+        end
     else
+        if p._baroReceipt and p._findBtn then
+            p._baroReceipt:ClearAllPoints()
+            p._baroReceipt:SetPoint("BOTTOMLEFT", 10, 5)
+            p._baroReceipt:SetPoint("RIGHT", p._findBtn, "LEFT", -10, 0)
+        end
         local entry = AM.region.watchlist[state.selectedKey]
         local essItem = essByID[state.selectedKey]
         local flipItem = flipByID[state.selectedKey]

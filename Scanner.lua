@@ -66,6 +66,44 @@ local function finishScan(reason)
     end
 end
 
+-- =========================================================================
+-- DEAL ALERT CHAT PINGS (Breaker: AM.settings.dealAlertChat; nil/true = ON)
+-- Announces watchlisted items at/below their Deal Alert target after a scan.
+-- Once per item per AH visit, re-pinging only if the price drops further.
+-- =========================================================================
+local dealPinged = {}
+local MAX_DEAL_PING_LINES = 5
+
+local function announceDealHits()
+    if not AM.settings or AM.settings.dealAlertChat == false then return end
+    if not AM.region or type(AM.region.watchlist) ~= "table" then return end
+    if not (AM.Stats and AM.Stats.GetItemMarketSummary and AM.Core and AM.Core.GetEffectiveWatchTarget) then return end
+    local hits = 0
+    for itemID, entry in pairs(AM.region.watchlist) do
+        if type(entry) == "table" and (entry.targetBuy or entry.targetPct) then
+            local okS, sum = pcall(AM.Stats.GetItemMarketSummary, itemID)
+            if okS and type(sum) == "table" and sum.min and sum.min > 0 then
+                local eff, lbl = AM.Core.GetEffectiveWatchTarget(entry, sum.median)
+                if eff and eff > 0 and sum.min <= eff then
+                    local last = dealPinged[itemID]
+                    if not last or sum.min < last then
+                        dealPinged[itemID] = sum.min
+                        hits = hits + 1
+                        if hits <= MAX_DEAL_PING_LINES then
+                            print(string.format("|cffffd700[AzMet DEAL HIT]|r %s at |cff34d399%s|r (target %s) — /am to open MARKET",
+                                tostring(entry.name or ("Item #" .. itemID)), AM.Core.FormatGold(sum.min),
+                                tostring(lbl or AM.Core.FormatGold(eff))))
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if hits > MAX_DEAL_PING_LINES then
+        print(string.format("|cffffd700[AzMet DEAL HIT]|r ...and %d more deal hit(s) on your Watchlist.", hits - MAX_DEAL_PING_LINES))
+    end
+end
+
 local function advanceQueue()
     cancelTimer()
     state.awaitingBrowseFor = nil
@@ -353,6 +391,7 @@ function Scanner._sendNext()
     end
     if state.index > #state.queue then
         finishScan("SCAN COMPLETE (" .. #state.queue .. " tracked)")
+        pcall(announceDealHits)
         return
     end
 
@@ -675,6 +714,7 @@ local function beginReplicateProcessing()
         state.fullScanning = false
         setStatus(string.format("FULL AH: %s items (%.1fs)", AM.Core.FormatQty(ctx.distinct), elapsed))
         AM.Notify("FULL_SCAN_COMPLETE", ctx.total, ctx.distinct, updatedWatched)
+        pcall(announceDealHits)
     end)
 end
 
@@ -868,6 +908,7 @@ evFrame:RegisterEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
 evFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "AUCTION_HOUSE_SHOW" then
         state.ahOpen = true
+        for k in pairs(dealPinged) do dealPinged[k] = nil end
         setStatus("AH OPEN")
         if AM.settings and AM.settings.autoScanOnAH then
             C_Timer.After(0.6, function()

@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.8.0"
+AM.VERSION = "2.9.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -272,6 +272,19 @@ function Core.InitDB()
     if type(s.nodeMapMode) ~= "string" then s.nodeMapMode = "ALL" end
     if s.showMinimap == nil then s.showMinimap = true end
     if type(s.minimapAngle) ~= "number" then s.minimapAngle = 115 end
+    -- Breaker Panel module switches (features that had no toggle before). All default ON so
+    -- existing users keep every feature until they flip a breaker OFF. Pre-existing toggles are
+    -- reused directly: showMinimap, showTooltips, showBagValues, keepOwnProfMats, autoScanOnAH, db.showFarmHeat.
+    if s.showAHDock == nil then s.showAHDock = true end
+    if s.showBagPill == nil then s.showBagPill = true end
+    if s.showDropHelper == nil then s.showDropHelper = true end
+    if s.showMerchantFloor == nil then s.showMerchantFloor = true end
+    if s.showBankButtons == nil then s.showBankButtons = true end
+    if s.showMailBar == nil then s.showMailBar = true end
+    if s.showCraftProfit == nil then s.showCraftProfit = true end
+    if s.showNodeMap == nil then s.showNodeMap = true end
+    if s.dealAlertChat == nil then s.dealAlertChat = true end
+    if s.trackLoot == nil then s.trackLoot = true end
     if type(s.window) ~= "table" then
         s.window = { point = "CENTER", x = 0, y = 0, w = 860, h = 540 }
     end
@@ -777,7 +790,7 @@ function Core.RecordSnapshot(itemID, snap)
     AM.Notify("HISTORY_UPDATED", itemID)
 end
 
--- Equal-weighted Commodity Basket Index (Base = 100.0 at each item's first scan)
+-- Robust Equal-weighted Commodity Basket Index (Base = 100.0; winsorized + trimmed against single-item spikes)
 function Core.BuildMacroIndexHistory()
     if not AM.region then return {} end
     -- Bucket all tracked commodity scans into 15-minute slots
@@ -787,10 +800,24 @@ function Core.BuildMacroIndexHistory()
     for itemID in pairs(AM.region.watchlist) do
         local h = AM.region.history[itemID]
         if h and #h > 0 and h[1].min and h[1].min > 0 then
-            -- Guard basket base against a single-listing bait outlier on scan #1
+            -- Guard basket base against a single-listing bait/spike outlier on scan #1
             local first = h[1]
             local bp = first.min
-            if first.p25 and first.p25 > 0 and first.min < (first.p25 * 0.72) then
+            if #h >= 3 then
+                local initVals = {}
+                for i = 1, math.min(5, #h) do
+                    local s = h[i]
+                    if s and s.min and s.min > 0 then
+                        local v = s.min
+                        if s.p25 and s.p25 > 0 and v < (s.p25 * 0.72) then v = s.p25 end
+                        table.insert(initVals, v)
+                    end
+                end
+                if #initVals > 0 then
+                    table.sort(initVals)
+                    bp = initVals[math.ceil(#initVals / 2)]
+                end
+            elseif first.p25 and first.p25 > 0 and first.min < (first.p25 * 0.72) then
                 bp = first.p25
             end
             basePrice[itemID] = bp
@@ -815,16 +842,29 @@ function Core.BuildMacroIndexHistory()
     for _, b in ipairs(keys) do
         local bk = buckets[b]
         for id, v in pairs(bk.vals) do lastKnown[id] = v end
-        local sumIdx, count = 0, 0
+        local idxList = {}
         for _, id in ipairs(itemIDs) do
-            if lastKnown[id] and basePrice[id] then
-                sumIdx = sumIdx + (lastKnown[id] / basePrice[id]) * 100.0
-                count = count + 1
+            if lastKnown[id] and basePrice[id] and basePrice[id] > 0 then
+                local raw = (lastKnown[id] / basePrice[id]) * 100.0
+                -- Clamp single-item buyout/troll spikes so one item cannot yank the macro basket
+                if raw > 250.0 then raw = 250.0 elseif raw < 35.0 then raw = 35.0 end
+                table.insert(idxList, raw)
             end
         end
-        if count > 0 then
-            local idxVal = sumIdx / count
-            table.insert(out, { t = bk.t, min = idxVal, med = idxVal, qty = count })
+        local n = #idxList
+        if n > 0 then
+            table.sort(idxList)
+            local trim = (n >= 5) and math.max(1, math.floor(n * 0.12)) or 0
+            local lo = 1 + trim
+            local hi = n - trim
+            if hi < lo then lo, hi = 1, n end
+            local sumIdx, used = 0, 0
+            for i = lo, hi do
+                sumIdx = sumIdx + idxList[i]
+                used = used + 1
+            end
+            local idxVal = sumIdx / used
+            table.insert(out, { t = bk.t, min = idxVal, med = idxVal, qty = n })
         end
     end
     return out
@@ -955,6 +995,9 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         AM.settings.showTooltips = not AM.settings.showTooltips
         print("|cff38bdf8[Azeroth Meteorology]|r Item tooltips " .. (AM.settings.showTooltips and "ENABLED" or "DISABLED"))
         AM.Notify("SELL_REFRESH")
+        AM.Notify("BREAKERS_SYNC")
+    elseif cmd == "breakers" or cmd == "breaker" or cmd == "settings" or cmd == "config" or cmd == "options" then
+        if AM.UI and AM.UI.OpenBreakerPanel then AM.UI.OpenBreakerPanel() end
     elseif cmd == "gear" then
         if AM.UI and AM.UI.OpenTab then AM.UI.OpenTab("GEAR") elseif AM.UI and AM.UI.Toggle then AM.UI.Toggle() end
     elseif cmd == "bankalt" or cmd == "alt" then
@@ -1085,6 +1128,7 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
     elseif cmd == "help" then
         print("|cff38bdf8[Azeroth Meteorology]|r Commands:")
         print("  /am — toggle market observatory window")
+        print("  /am breakers (or /am settings) — open the Breaker Panel to flip any AM module ON/OFF")
         print("  /am de [mat name] — open DE Snipe (or source a specific mat like '/am de soul dust')")
         print("  /am gear — open Gear Upgrade Finder")
         print("  /am keep [itemLink] — open Keepers or lock/unlock an item")

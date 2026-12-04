@@ -166,6 +166,56 @@ end
 UI.MakeButton = makeButton
 
 -- =========================================================================
+-- HEADER GEAR BUTTON (opens Breaker Panel) — hoisted handlers, zero per-refresh closures
+-- =========================================================================
+local GEAR_ICON_IDLE  = { 0.78, 0.88, 0.95, 0.95 } -- light cyan/silver
+local GEAR_ICON_HOVER = { 0.40, 0.90, 1.00, 1.00 } -- bright cyan
+
+local function tintGearIcon(btn, hover)
+    if not btn or not btn._icon then return end
+    local c = (hover or btn._active) and GEAR_ICON_HOVER or GEAR_ICON_IDLE
+    btn._icon:SetVertexColor(c[1], c[2], c[3], c[4])
+end
+
+local function gearBtn_OnClick()
+    if UI.ToggleBreakerPanel then UI.ToggleBreakerPanel() end
+end
+
+local function gearBtn_OnEnter(self)
+    self:SetBackdropBorderColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+    tintGearIcon(self, true)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine("Breaker Panel", 0.22, 0.74, 0.97)
+    GameTooltip:AddLine("Flip any Azeroth Meteorology module ON or OFF.", 0.85, 0.90, 0.95, true)
+    GameTooltip:AddLine("Also: /am breakers  ·  /am settings", 0.55, 0.65, 0.75)
+    GameTooltip:Show()
+end
+
+local function gearBtn_OnLeave(self)
+    local c = self._active and COLORS.cyan or COLORS.border
+    self:SetBackdropBorderColor(c[1], c[2], c[3], 1)
+    tintGearIcon(self, false)
+    GameTooltip:Hide()
+end
+
+-- Header TIPS / AUTO toggle labels (shared by UI.Refresh and the Breaker Panel)
+local function updateHeaderToggles(f)
+    if not f or not AM.settings then return end
+    if f._tipsBtn then
+        f._tipsBtn._label:SetText(AM.settings.showTooltips and "TIPS: ON" or "TIPS: OFF")
+        f._tipsBtn:SetActive(AM.settings.showTooltips)
+    end
+    if f._autoBtn then
+        f._autoBtn._label:SetText(AM.settings.autoScanOnAH and "AUTO: ON" or "AUTO: OFF")
+        f._autoBtn:SetActive(AM.settings.autoScanOnAH)
+    end
+end
+
+local function syncBreakerPanel()
+    if UI.RefreshBreakerPanel then UI.RefreshBreakerPanel() end
+end
+
+-- =========================================================================
 -- WINDOW SIZE PRESETS (STD / WIDE / MAX) + DRAG RESIZE
 -- =========================================================================
 local function computePresetSize(mode)
@@ -312,8 +362,21 @@ local function createMainFrame()
     local closeBtn = makeButton(header, "×", 22, 20, function() f:Hide() end)
     closeBtn:SetPoint("RIGHT", -6, 0)
 
+    -- Breaker Panel gear: [AUTO][TIPS][STD][gear][x] — each anchored to its right neighbour's LEFT, -4 gap
+    local gearBtn = makeButton(header, "", 22, 20, gearBtn_OnClick)
+    gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    local gearIcon = gearBtn:CreateTexture(nil, "ARTWORK")
+    gearIcon:SetSize(14, 14)
+    gearIcon:SetPoint("CENTER", 0, 0)
+    gearIcon:SetTexture("Interface\\Buttons\\UI-OptionsButton")
+    gearBtn._icon = gearIcon
+    tintGearIcon(gearBtn, false)
+    gearBtn:SetScript("OnEnter", gearBtn_OnEnter)
+    gearBtn:SetScript("OnLeave", gearBtn_OnLeave)
+    f._gearBtn = gearBtn
+
     local sizeBtn = makeButton(header, "STD", 44, 20, nil)
-    sizeBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    sizeBtn:SetPoint("RIGHT", gearBtn, "LEFT", -4, 0)
     sizeBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     sizeBtn:SetScript("OnClick", function(_, button)
         local cur = (AM.settings and AM.settings.window and AM.settings.window.sizeMode) or "STD"
@@ -343,6 +406,7 @@ local function createMainFrame()
     local tipsBtn = makeButton(header, "TIPS: ON", 64, 20, function()
         AM.settings.showTooltips = not AM.settings.showTooltips
         UI.Refresh()
+        syncBreakerPanel()
     end)
     tipsBtn:SetPoint("RIGHT", sizeBtn, "LEFT", -4, 0)
     UI.AttachTooltip(tipsBtn, function()
@@ -355,6 +419,7 @@ local function createMainFrame()
     local autoBtn = makeButton(header, "AUTO: ON", 68, 20, function()
         AM.settings.autoScanOnAH = not AM.settings.autoScanOnAH
         UI.Refresh()
+        syncBreakerPanel()
     end)
     autoBtn:SetPoint("RIGHT", tipsBtn, "LEFT", -4, 0)
     UI.AttachTooltip(autoBtn, function()
@@ -397,6 +462,10 @@ local function createMainFrame()
 
     local statusText = header:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     statusText:SetPoint("RIGHT", fullBtn, "LEFT", -10, 0)
+    -- Clamp left edge to the title so long scan status truncates instead of overlapping it
+    statusText:SetPoint("LEFT", title, "RIGHT", 10, 0)
+    statusText:SetJustifyH("RIGHT")
+    if statusText.SetWordWrap then statusText:SetWordWrap(false) end
     statusText:SetFont(STANDARD_TEXT_FONT, 10, "")
     statusText:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
     statusText:SetText("AH CLOSED")
@@ -476,10 +545,7 @@ function UI.Refresh()
 
     f._statusText:SetText(st.statusText or "AH CLOSED")
     updateSizeButton(f)
-    f._tipsBtn._label:SetText(AM.settings.showTooltips and "TIPS: ON" or "TIPS: OFF")
-    f._tipsBtn:SetActive(AM.settings.showTooltips)
-    f._autoBtn._label:SetText(AM.settings.autoScanOnAH and "AUTO: ON" or "AUTO: OFF")
-    f._autoBtn:SetActive(AM.settings.autoScanOnAH)
+    updateHeaderToggles(f)
 
     if st.fullScanning then
         f._fullBtn._label:SetText("FULL...")
@@ -543,6 +609,11 @@ end
 -- AUCTION HOUSE DOCK BUTTON & MINIMAP BUTTON
 -- =========================================================================
 local function ensureAHDock()
+    -- Breaker: AH Dock Button (AM.settings.showAHDock; nil/true = ON)
+    if AM.settings and AM.settings.showAHDock == false then
+        if ahDockBtn then ahDockBtn:Hide() end
+        return
+    end
     local ah = AuctionHouseFrame or AuctionFrame
     if not ah then return end
     if ahDockBtn then
@@ -766,5 +837,491 @@ AM.Subscribe(function(event)
             if event == "FULL_SCAN_COMPLETE" then state.deSnipeCache = nil end
         end
         UI.RequestRefresh()
+    end
+end)
+
+-- =========================================================================
+-- BREAKER PANEL — modular ON/OFF switch for every AM module
+-- Open via header gear button, /am breakers, or /am settings. Escape closes.
+-- Every switch persists in SavedVariables (AzerothMeteorologyDB) and applies instantly.
+-- =========================================================================
+local BP_W, BP_H     = 460, 500
+local BP_CONTENT_W   = 420
+local BP_ROW_H       = 32
+local BP_ROW_GAP     = 4
+local BP_SECTION_H   = 26
+
+local SW_ON_TRACK       = { 0.10, 0.56, 0.34, 0.95 }
+local SW_ON_BORDER      = { 0.20, 0.85, 0.52, 1 }
+local SW_ON_THUMB       = { 0.90, 1.00, 0.94, 1 }
+local SW_ON_THUMB_EDGE  = { 0.05, 0.30, 0.18, 1 }
+local SW_OFF_TRACK      = { 0.16, 0.18, 0.22, 0.95 }
+local SW_OFF_BORDER     = { 0.35, 0.38, 0.44, 0.90 }
+local SW_OFF_THUMB      = { 0.46, 0.50, 0.56, 1 }
+local SW_OFF_THUMB_EDGE = { 0.10, 0.12, 0.15, 1 }
+local BP_ROW_BG         = { 0.060, 0.086, 0.122, 0.96 }
+local BP_ROW_BG_HOVER   = { 0.090, 0.130, 0.185, 0.98 }
+
+local breakerPanel = nil
+
+-- Apply hooks: each makes a flip visible/functional in-game immediately
+local function bpApplyMinimap()
+    ensureMinimapButton()
+end
+
+local function bpApplyAHDock()
+    ensureAHDock()
+end
+
+local function bpApplyBagVals()
+    AM.Notify("BAGVALS_TOGGLE")
+end
+
+local function bpApplyLogistics()
+    if AM.Logistics and AM.Logistics.ApplyBreakers then AM.Logistics.ApplyBreakers() end
+end
+
+local function bpApplyCraft()
+    if AM.CraftProfit and AM.CraftProfit.ApplyBreaker then AM.CraftProfit.ApplyBreaker() end
+end
+
+local function bpApplyNodeMap()
+    if AM.NodeMap and AM.NodeMap.Refresh then AM.NodeMap.Refresh() end
+end
+
+-- store = "db" reads AM.db (account root); default reads AM.settings.
+-- minimal: true = MINIMAL keeps ON · false = MINIMAL turns OFF · nil = MINIMAL leaves as-is
+local BREAKER_GROUPS = {
+    {
+        title = "A // INTERFACE & BUTTONS",
+        rows = {
+            { key = "showMinimap", name = "Minimap Icon", cmd = "/am minimap", apply = bpApplyMinimap, minimal = true,
+              desc = "Shows the circular AM ring button on the edge of your minimap. Left-Click opens the Trading Terminal, Right-Click opens the Gear Upgrade Finder, Drag moves it around the ring.",
+              off = "The minimap button is hidden immediately. Open the terminal with /am or the AH dock button instead." },
+            { key = "showAHDock", name = "AH Dock Button", apply = bpApplyAHDock, minimal = true,
+              desc = "Docks a small AM button on the Auction House title bar (left of the AH close X) that toggles the Trading Terminal. Shift-Drag repositions it.",
+              off = "The AM button is removed from the Auction House frame. /am still opens the terminal." },
+            { key = "showTooltips", name = "Item & World Tooltips", cmd = "/am tooltips", minimal = true,
+              desc = "Adds live AH price, typical price, seen range, buy/sell signal, supply burn, Disenchant EV, owned-across-alts, your buy/sell averages and Craft Cost to item tooltips, plus Mob EV / bounty rank on mob tooltips and Ore/Herb value on gathering-node tooltips.",
+              off = "Every AM line disappears from item, mob and gathering-node tooltips. Same switch as the header TIPS button." },
+            { key = "showBagValues", name = "Bag Value Overlays", cmd = "/am bagvals", apply = bpApplyBagVals, minimal = false,
+              desc = "Draws compact per-stack value text (e.g. 7.6g, 85s) on bag and bank item icons. Green = sell (above typical), Orange = flat, Red = hold (below typical).",
+              off = "All slot value overlays are hidden immediately on bags and bank." },
+        },
+    },
+    {
+        title = "B // LOGISTICS & BAGS",
+        rows = {
+            { key = "showBagPill", name = "Bag Gains Pill", apply = bpApplyLogistics, minimal = false,
+              desc = "Shows the 'Bag: +Xg' Future Gains pill beside the money display on your bag frames: AH net value + vendor value of everything sellable. Click it to open SELL.",
+              off = "The pill is removed from bag frames and its bag-value math stops running on every bag update." },
+            { key = "showDropHelper", name = "Bag Drop Helper", apply = bpApplyLogistics, minimal = false,
+              desc = "Shows the 'Drop (N)' button next to the bag search box. Each click deletes your single lowest-value gray or vendor-floor stack (never tools, food, keepers or uncommon+ gear).",
+              off = "The Drop button is removed from bag frames; AM can no longer delete anything." },
+            { key = "showMerchantFloor", name = "Merchant Floor Button", apply = bpApplyLogistics, minimal = false,
+              desc = "Adds the 'AM Floor (N)' button to vendor windows. Each click sells one scanned item whose AH net is at or below its vendor price.",
+              off = "The AM Floor button no longer appears on the Merchant window." },
+            { key = "showBankButtons", name = "Bank Flood/Worth Buttons", apply = bpApplyLogistics, minimal = false,
+              desc = "Adds 'Flood (N)' (moves bag stock trading 10%+ below typical into the bank) and 'Worth (N)' (pulls banked stock trading above typical back to bags) to the Bank window.",
+              off = "Both buttons are removed from the Bank window." },
+            { key = "showMailBar", name = "Mail Auto-Loader Bar", cmd = "/am bankalt <Name>", apply = bpApplyLogistics, minimal = false,
+              desc = "Docks the Bank-Alt bar under the Send Mail tab: shows your saved bank alt, 'Set' saves the To: name, and 'Load AH Loot (N)' attaches up to 12 non-soulbound AH-worthy stacks.",
+              off = "The bar is removed from the mailbox. Your saved bank alt name is kept." },
+            { key = "keepOwnProfMats", name = "Prof Auto-Keepers", apply = bpApplyLogistics, minimal = nil,
+              desc = "Load AH Loot skips trade goods your own crafting professions use (e.g. dusts on an enchanter, cloth on a tailor). Same switch as the Mail bar 'Prof: KEEP / SEND' button.",
+              off = "Profession mats are loaded into mail like any other AH loot (Prof: SEND)." },
+        },
+    },
+    {
+        title = "C // CRAFTING & WORLD MAP",
+        rows = {
+            { key = "showCraftProfit", name = "Craft Profit Bar", apply = bpApplyCraft, minimal = false,
+              desc = "Docks the AM Craft bar above profession windows (Mat Cost vs AH Net Profit for the selected recipe, hover for reagent breakdown) plus the 'Top Crafts (N)' ranking drawer. It also keeps the 'Craft Cost' tooltip cache fresh.",
+              off = "Bar and drawer are hidden and all recipe profit scans stop. Saved Craft Cost tooltip data is kept but no longer refreshed." },
+            { key = "showNodeMap", name = "World Map Node Pins", cmd = "/am nodetest", apply = bpApplyNodeMap, minimal = false,
+              desc = "Draws your recorded Ore (Cu/Sn/Fe/Au/Mi...), Herb (H) and Fishing (Fi/Wr) pins on the World Map, continent node-count badges, and the 'AM NODES' filter toolbar.",
+              off = "Pins, badges and the AM NODES toolbar are hidden. Your ALL/ORE/HERB/FISH filter is remembered for when you flip it back." },
+            { store = "db", key = "showFarmHeat", name = "Farm Silver/Hr Heatmap", cmd = "/am heat", apply = bpApplyNodeMap, minimal = false,
+              desc = "Shades a 20x20 grid on the World Map with your live silver/hour from mobs killed & looted in each spot, recomputed from current AH prices. Same switch as the map HEAT button.",
+              off = "Heat tiles are hidden from the World Map. /am heat top still prints your hotspots." },
+        },
+    },
+    {
+        title = "D // SCANNING & TRACKING",
+        rows = {
+            { key = "autoScanOnAH", name = "Auto-Scan on AH Open", cmd = "/am scan", minimal = false,
+              desc = "Automatically runs a quick Watchlist price scan right after you open the Auction House. Same switch as the header AUTO button.",
+              off = "Nothing scans until you click SCAN AH / FULL AH or type /am scan." },
+            { key = "dealAlertChat", name = "Deal Alert Chat Pings", cmd = "/am target <item> <price>", minimal = false,
+              desc = "After each Watchlist or FULL AH scan, prints a gold [AzMet DEAL HIT] chat line for every watched item listed at or below your Deal Alert target (once per item per AH visit, again only if it drops further).",
+              off = "No deal chat lines. DEAL! badges, the DEAL HIT weather bar and tooltip alert status still work." },
+            { key = "trackLoot", name = "Mob & Node Loot Tracking", cmd = "/am farm", minimal = true,
+              desc = "Records every loot window: Mob EV per kill (incl. skinning), gathering node EV, World Map node pin locations, Farm Heatmap kills, and active Farm Session gold/hr.",
+              off = "Looting records nothing: Mob EV, node EV, new node pins, heatmap cells and farm sessions stop growing. Existing data is kept." },
+        },
+    },
+}
+
+local BREAKER_DEFS = {}
+for _, grp in ipairs(BREAKER_GROUPS) do
+    for _, def in ipairs(grp.rows) do
+        table.insert(BREAKER_DEFS, def)
+    end
+end
+
+local function breakerGet(def)
+    local tbl = (def.store == "db") and AM.db or AM.settings
+    if type(tbl) ~= "table" then return true end
+    return tbl[def.key] ~= false
+end
+
+local function breakerSet(def, value)
+    local tbl = (def.store == "db") and AM.db or AM.settings
+    if type(tbl) ~= "table" then return end
+    tbl[def.key] = value and true or false
+end
+
+local function runBreakerApply(fn)
+    if not fn then return end
+    local ok, err = pcall(fn)
+    if not ok and geterrorhandler then geterrorhandler()(err) end
+end
+
+local function afterBreakerChange()
+    UI.RefreshBreakerPanel()
+    if mainFrame then updateHeaderToggles(mainFrame) end
+end
+
+local function bpSetSwitch(row, on)
+    if row._on == on then return end
+    row._on = on
+    local sw = row._sw
+    if on then
+        styleBox(sw, SW_ON_TRACK, SW_ON_BORDER)
+        sw._txt:ClearAllPoints()
+        sw._txt:SetPoint("LEFT", sw, "LEFT", 8, 0)
+        sw._txt:SetText("ON")
+        sw._txt:SetTextColor(0.92, 1.00, 0.95, 1)
+        sw._thumb:ClearAllPoints()
+        sw._thumb:SetPoint("RIGHT", sw, "RIGHT", -3, 0)
+        styleBox(sw._thumb, SW_ON_THUMB, SW_ON_THUMB_EDGE)
+        row._accent:SetColorTexture(SW_ON_BORDER[1], SW_ON_BORDER[2], SW_ON_BORDER[3], 1)
+        row._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    else
+        styleBox(sw, SW_OFF_TRACK, SW_OFF_BORDER)
+        sw._txt:ClearAllPoints()
+        sw._txt:SetPoint("RIGHT", sw, "RIGHT", -7, 0)
+        sw._txt:SetText("OFF")
+        sw._txt:SetTextColor(0.62, 0.66, 0.72, 1)
+        sw._thumb:ClearAllPoints()
+        sw._thumb:SetPoint("LEFT", sw, "LEFT", 3, 0)
+        styleBox(sw._thumb, SW_OFF_THUMB, SW_OFF_THUMB_EDGE)
+        row._accent:SetColorTexture(SW_OFF_BORDER[1], SW_OFF_BORDER[2], SW_OFF_BORDER[3], 0.8)
+        row._name:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    end
+end
+
+-- Hoisted row handlers (bound once at row creation)
+local function bpRow_ShowTooltip(row)
+    local def = row and row._def
+    if not def then return end
+    local on = breakerGet(def)
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:AddDoubleLine(def.name, on and "[ON]" or "[OFF]",
+        COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3],
+        on and 0.20 or 0.62, on and 0.85 or 0.66, on and 0.52 or 0.72)
+    GameTooltip:AddLine(def.desc, 0.85, 0.90, 0.95, true)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("When OFF: " .. def.off, 0.96, 0.62, 0.04, true)
+    if def.cmd then
+        GameTooltip:AddLine("Slash: " .. def.cmd, 0.55, 0.65, 0.75)
+    end
+    GameTooltip:AddLine("Click anywhere on this row to flip it " .. (on and "OFF" or "ON") .. ".", 0.45, 0.52, 0.60)
+    GameTooltip:Show()
+end
+
+local function bpRow_OnEnter(self)
+    styleBox(self, BP_ROW_BG_HOVER, COLORS.cyan)
+    bpRow_ShowTooltip(self)
+end
+
+local function bpRow_OnLeave(self)
+    styleBox(self, BP_ROW_BG, COLORS.border)
+    GameTooltip:Hide()
+end
+
+local function bpRow_OnClick(self)
+    local def = self._def
+    if not def then return end
+    breakerSet(def, not breakerGet(def))
+    runBreakerApply(def.apply)
+    afterBreakerChange()
+    if GameTooltip.IsOwned and GameTooltip:IsOwned(self) then bpRow_ShowTooltip(self) end
+end
+
+local function bpApplyBulk(mode)
+    local pending = {}
+    local changed = 0
+    for _, def in ipairs(BREAKER_DEFS) do
+        local target
+        if mode == "ALL" then target = true else target = def.minimal end
+        if target ~= nil and breakerGet(def) ~= target then
+            breakerSet(def, target)
+            changed = changed + 1
+            if def.apply then pending[def.apply] = true end
+        end
+    end
+    for fn in pairs(pending) do runBreakerApply(fn) end
+    afterBreakerChange()
+    return changed
+end
+
+local function bpAllOn_OnClick()
+    local n = bpApplyBulk("ALL")
+    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Breaker Panel: ALL ON — %d module(s) switched back on.", n))
+end
+
+local function bpMinimal_OnClick()
+    local n = bpApplyBulk("MINIMAL")
+    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Breaker Panel: MINIMAL — %d module(s) switched off. Click ALL ON to restore.", n))
+end
+
+local function bpClose_OnClick()
+    if breakerPanel then breakerPanel:Hide() end
+end
+
+local function bpPanel_OnDragStart(self)
+    self:StartMoving()
+end
+
+local function bpPanel_OnDragStop(self)
+    self:StopMovingOrSizing()
+end
+
+local function bpPanel_OnShow()
+    local g = mainFrame and mainFrame._gearBtn
+    if g then
+        g:SetActive(true)
+        tintGearIcon(g, false)
+    end
+end
+
+local function bpPanel_OnHide()
+    local g = mainFrame and mainFrame._gearBtn
+    if g then
+        g:SetActive(false)
+        tintGearIcon(g, false)
+    end
+    GameTooltip:Hide()
+end
+
+local function bpCreateRow(parent, def)
+    local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    row:SetHeight(BP_ROW_H)
+    row:RegisterForClicks("LeftButtonUp")
+    styleBox(row, BP_ROW_BG, COLORS.border)
+
+    local accent = row:CreateTexture(nil, "ARTWORK")
+    accent:SetWidth(3)
+    accent:SetPoint("TOPLEFT", row, "TOPLEFT", 1, -1)
+    accent:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 1, 1)
+    row._accent = accent
+
+    local name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    name:SetPoint("LEFT", row, "LEFT", 14, 0)
+    name:SetPoint("RIGHT", row, "RIGHT", -74, 0)
+    name:SetJustifyH("LEFT")
+    if name.SetWordWrap then name:SetWordWrap(false) end
+    name:SetFont(STANDARD_TEXT_FONT, 11, "")
+    name:SetText(def.name)
+    row._name = name
+
+    -- Tactile 54x20 switch (mouse-transparent so clicks/hover anywhere hit the row)
+    local sw = CreateFrame("Frame", nil, row, "BackdropTemplate")
+    sw:SetSize(54, 20)
+    sw:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+    sw:EnableMouse(false)
+    local swTxt = sw:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    swTxt:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    sw._txt = swTxt
+    local thumb = CreateFrame("Frame", nil, sw, "BackdropTemplate")
+    thumb:SetSize(14, 14)
+    thumb:EnableMouse(false)
+    sw._thumb = thumb
+    row._sw = sw
+
+    row._def = def
+    row:SetScript("OnClick", bpRow_OnClick)
+    row:SetScript("OnEnter", bpRow_OnEnter)
+    row:SetScript("OnLeave", bpRow_OnLeave)
+    return row
+end
+
+local function buildBreakerPanel()
+    if breakerPanel then return breakerPanel end
+
+    local p = CreateFrame("Frame", "AzerothMeteorologyBreakerPanel", UIParent, "BackdropTemplate")
+    p:SetSize(BP_W, BP_H)
+    p:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+    p:SetFrameStrata("DIALOG")
+    p:SetToplevel(true)
+    p:SetMovable(true)
+    p:SetClampedToScreen(true)
+    p:EnableMouse(true)
+    p:RegisterForDrag("LeftButton")
+    p:SetScript("OnDragStart", bpPanel_OnDragStart)
+    p:SetScript("OnDragStop", bpPanel_OnDragStop)
+    p:SetScript("OnShow", bpPanel_OnShow)
+    p:SetScript("OnHide", bpPanel_OnHide)
+    styleBox(p, COLORS.bg, COLORS.cyan)
+    tinsert(UISpecialFrames, "AzerothMeteorologyBreakerPanel")
+
+    -- Header: title + ALL ON / MINIMAL / close on row 1, legend subtitle on row 2
+    local hdr = CreateFrame("Frame", nil, p, "BackdropTemplate")
+    hdr:SetHeight(50)
+    hdr:SetPoint("TOPLEFT", 1, -1)
+    hdr:SetPoint("TOPRIGHT", -1, -1)
+    styleBox(hdr, COLORS.panel, COLORS.border)
+
+    local closeBtn = makeButton(hdr, "×", 22, 20, bpClose_OnClick)
+    closeBtn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -6, -5)
+
+    local minBtn = makeButton(hdr, "MINIMAL", 60, 20, bpMinimal_OnClick)
+    minBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    minBtn._label:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+
+    local allBtn = makeButton(hdr, "ALL ON", 54, 20, bpAllOn_OnClick)
+    allBtn:SetPoint("RIGHT", minBtn, "LEFT", -4, 0)
+    allBtn._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+
+    local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("LEFT", hdr, "TOPLEFT", 12, -15)
+    title:SetPoint("RIGHT", allBtn, "LEFT", -8, 0)
+    title:SetJustifyH("LEFT")
+    if title.SetWordWrap then title:SetWordWrap(false) end
+    title:SetFont(STANDARD_TEXT_FONT, 12, "OUTLINE")
+    title:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+    title:SetText("AZEROTH METEOROLOGY |cff64748b// BREAKER PANEL|r")
+
+    local sub = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sub:SetPoint("LEFT", hdr, "BOTTOMLEFT", 12, 12)
+    sub:SetPoint("RIGHT", hdr, "BOTTOMRIGHT", -10, 12)
+    sub:SetJustifyH("LEFT")
+    if sub.SetWordWrap then sub:SetWordWrap(false) end
+    sub:SetFont(STANDARD_TEXT_FONT, 10, "")
+    sub:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    sub:SetText("|cff34d399Green|r = ON  ·  |cff8a94a3Grey|r = OFF  ·  Hover any row for full description")
+
+    UI.AttachTooltip(allBtn, {
+        title = "ALL ON",
+        lines = {
+            "Flips every breaker back ON (the defaults) and applies the change immediately.",
+            { "No data is touched; this only re-enables modules.", 0.58, 0.64, 0.72 },
+        },
+    })
+
+    local offNames, keepNames, asIsNames = {}, {}, {}
+    for _, def in ipairs(BREAKER_DEFS) do
+        if def.minimal == false then
+            table.insert(offNames, def.name)
+        elseif def.minimal == true then
+            table.insert(keepNames, def.name)
+        else
+            table.insert(asIsNames, def.name)
+        end
+    end
+    UI.AttachTooltip(minBtn, {
+        title = "MINIMAL — Bare-Bones Terminal",
+        lines = {
+            "Strips AM down to the Trading Terminal + manual AH scanning (SCAN AH / FULL AH).",
+            { "Turns OFF: " .. table.concat(offNames, ", ") .. ".", 0.96, 0.62, 0.04 },
+            { "Keeps ON: " .. table.concat(keepNames, ", ") .. ".", 0.20, 0.83, 0.60 },
+            { "Left as-is: " .. table.concat(asIsNames, ", ") .. ".", 0.58, 0.64, 0.72 },
+            { "No data is deleted. Flip any row back ON, or click ALL ON to restore everything.", 0.55, 0.65, 0.75 },
+        },
+    })
+
+    -- Scrollable body
+    local sf = CreateFrame("ScrollFrame", "AzerothMeteorologyBreakerScroll", p, "UIPanelScrollFrameTemplate")
+    sf:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 9, -6)
+    sf:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -30, 28)
+    local content = CreateFrame("Frame", nil, sf)
+    content:SetSize(BP_CONTENT_W, 10)
+    sf:SetScrollChild(content)
+
+    p._rows = {}
+    local y = 0
+    for _, grp in ipairs(BREAKER_GROUPS) do
+        local sec = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        sec:SetPoint("TOPLEFT", content, "TOPLEFT", 2, -(y + 6))
+        sec:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+        sec:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+        sec:SetText(grp.title)
+
+        local rule = content:CreateTexture(nil, "ARTWORK")
+        rule:SetHeight(1)
+        rule:SetPoint("TOPLEFT", content, "TOPLEFT", 2, -(y + 20))
+        rule:SetPoint("TOPRIGHT", content, "TOPRIGHT", -2, -(y + 20))
+        rule:SetColorTexture(COLORS.border[1], COLORS.border[2], COLORS.border[3], 1)
+
+        y = y + BP_SECTION_H
+        for _, def in ipairs(grp.rows) do
+            local row = bpCreateRow(content, def)
+            row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+            row:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, -y)
+            table.insert(p._rows, row)
+            y = y + BP_ROW_H + BP_ROW_GAP
+        end
+        y = y + 6
+    end
+    content:SetHeight(math.max(10, y))
+
+    local footer = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    footer:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 12, 9)
+    footer:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -12, 9)
+    footer:SetJustifyH("LEFT")
+    footer:SetFont(STANDARD_TEXT_FONT, 9, "")
+    footer:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    p._footer = footer
+
+    p:Hide()
+    breakerPanel = p
+    return p
+end
+
+function UI.RefreshBreakerPanel()
+    local p = breakerPanel
+    if not p or not p:IsShown() then return end
+    local onCount = 0
+    for _, row in ipairs(p._rows) do
+        local on = breakerGet(row._def)
+        if on then onCount = onCount + 1 end
+        bpSetSwitch(row, on)
+    end
+    p._footer:SetText(string.format("|cff34d399%d|r / %d breakers ON  ·  Saved instantly  ·  Persists across /reload",
+        onCount, #p._rows))
+end
+
+function UI.OpenBreakerPanel()
+    local p = buildBreakerPanel()
+    p:Show()
+    p:Raise()
+    UI.RefreshBreakerPanel()
+end
+
+function UI.ToggleBreakerPanel()
+    local p = buildBreakerPanel()
+    if p:IsShown() then
+        p:Hide()
+    else
+        UI.OpenBreakerPanel()
+    end
+end
+
+-- Keep switches + header TIPS/AUTO in sync with slash commands, map HEAT, and Mail Prof toggles
+AM.Subscribe(function(event)
+    if event == "BREAKERS_SYNC" or event == "MINIMAP_TOGGLE" or event == "BAGVALS_TOGGLE" then
+        UI.RefreshBreakerPanel()
+        if mainFrame then updateHeaderToggles(mainFrame) end
     end
 end)

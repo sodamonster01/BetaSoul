@@ -532,6 +532,17 @@ local lastProfResults = {}
 local lastProfName = ""
 local lastSelectedEval = nil
 
+-- Breaker: Craft Profit Bar (AM.settings.showCraftProfit; nil/true = ON)
+local function isCraftBarOn()
+    return not (AM.settings and AM.settings.showCraftProfit == false)
+end
+
+local function hideCraftOverlay()
+    if topDrawer then topDrawer:Hide() end
+    if profBar then profBar:Hide() end
+    lastSelectedEval = nil
+end
+
 local function styleBox(f, borderCol)
     if not f or not f.SetBackdrop then return end
     f:SetBackdrop({
@@ -834,6 +845,10 @@ local function refreshProfScanCount()
 end
 
 local function ensureProfBar()
+    if not isCraftBarOn() then
+        hideCraftOverlay()
+        return
+    end
     local host = (ProfessionsFrame and ProfessionsFrame:IsShown() and ProfessionsFrame)
         or (TradeSkillFrame and TradeSkillFrame:IsShown() and TradeSkillFrame)
         or ProfessionsFrame or TradeSkillFrame
@@ -935,6 +950,7 @@ local function ensureProfBar()
     if ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm and not profBar._hookedModern then
         profBar._hookedModern = true
         hooksecurefunc(ProfessionsFrame.CraftingPage.SchematicForm, "Init", function(_, recipeInfo)
+            if not isCraftBarOn() then return end
             if recipeInfo and recipeInfo.recipeID then
                 updateProfBar(recipeInfo.recipeID)
             end
@@ -943,6 +959,7 @@ local function ensureProfBar()
     if TradeSkillFrame_SetSelection and not profBar._hookedClassic then
         profBar._hookedClassic = true
         hooksecurefunc("TradeSkillFrame_SetSelection", function(idx)
+            if not isCraftBarOn() then return end
             if idx then
                 updateProfBarFromEval(CraftProfit.EvaluateClassicTradeSkill(idx, lastProfName))
             end
@@ -960,6 +977,16 @@ local function ensureProfBar()
     else
         updateProfBar(nil)
     end
+end
+
+-- Breaker Panel hook: hide immediately when OFF; rebuild on the open profession window when ON
+function CraftProfit.ApplyBreaker()
+    if not isCraftBarOn() then
+        hideCraftOverlay()
+        return
+    end
+    local open = (ProfessionsFrame and ProfessionsFrame:IsShown()) or (TradeSkillFrame and TradeSkillFrame:IsShown())
+    if open then ensureProfBar() end
 end
 
 local cpFrame = CreateFrame("Frame")
