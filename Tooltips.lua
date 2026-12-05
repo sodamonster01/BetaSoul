@@ -24,6 +24,7 @@ end
 local function appendMarketLines(tooltip, itemID)
     if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
     if not AM.settings or not AM.settings.showTooltips then return end
+    if AM.settings.shiftOnlyTooltips == true and not (IsShiftKeyDown and IsShiftKeyDown()) then return end
     if not AM.region or not AM.Stats or not AM.Stats.GetItemMarketSummary then return end
     if not itemID or itemID <= 0 then return end
 
@@ -113,7 +114,7 @@ local function appendMarketLines(tooltip, itemID)
         end
     end
 
-    local wlEntry = AM.region and AM.region.watchlist and AM.region.watchlist[itemID]
+    local wlEntry = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()[itemID]
     local effTarget, tgtLabel, isPct = AM.Core.GetEffectiveWatchTarget(wlEntry, sum.median)
     if tgtLabel then
         local isHit = (effTarget and effTarget > 0 and sum.min and sum.min > 0 and sum.min <= effTarget)
@@ -363,6 +364,7 @@ local function appendMobLines(tooltip, unit, data)
     if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
     if InCombatLockdown and InCombatLockdown() then return end
     if not AM.settings or not AM.settings.showTooltips then return end
+    if AM.settings.shiftOnlyTooltips == true and not (IsShiftKeyDown and IsShiftKeyDown()) then return end
     if not AM.MobLoot or not AM.MobLoot.EvaluateMob then return end
 
     local guid = nil
@@ -476,6 +478,7 @@ local function appendNodeLines(tooltip)
     if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
     if InCombatLockdown and InCombatLockdown() then return end
     if not AM.settings or not AM.settings.showTooltips then return end
+    if AM.settings.shiftOnlyTooltips == true and not (IsShiftKeyDown and IsShiftKeyDown()) then return end
     if not AM.MobLoot or not AM.MobLoot.EvaluateNodeByName then return end
     if tooltip._amNodeShown then return end
 

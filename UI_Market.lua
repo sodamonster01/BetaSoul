@@ -20,6 +20,21 @@ local deSnipeCacheKey = nil
 local deMatPicker = nil
 local marketPanel = nil            -- set in buildMarketTab (lets module-level helpers reach p._wlScroll)
 
+StaticPopupDialogs["AZMET_REMOVE_CHART_POINT"] = {
+    text = "Remove this chart sample?\n\n%s\n\nOnly this item's history is changed. The chart and basket recalculate; the separate full-scan cache is kept.",
+    button1 = "Remove",
+    button2 = "Cancel",
+    OnAccept = function(_, data)
+        if not data or not AM.Core.RemoveHistoryPoint(data.region, data.itemID, data.sample, data.t, data.price) then
+            print("|cffff7777[Azeroth Meteorology]|r The sample changed or is no longer available; nothing was removed.")
+        end
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
 local function resetMarketSideScroll()
     local sc = marketPanel and marketPanel._wlScroll
     if sc and sc.SetVerticalScroll then sc:SetVerticalScroll(0) end
@@ -210,7 +225,7 @@ local function toggleBagPicker()
             r._txt:SetText(item.name)
             r._tag:SetText(item.tracked and "|cff34d399TRACKED|r" or "|cff38bdf8+ ADD|r")
             r:SetScript("OnClick", function()
-                if AM.region.watchlist[item.id] then
+                if AM.Core.GetWatchlist()[item.id] then
                     AM.Core.RemoveWatchItem(item.id)
                 else
                     AM.Core.AddWatchItem(item.id)
@@ -341,7 +356,7 @@ local function buildMarketTab(parent)
         else
             if w.sellAlerts and w.sellAlerts[1] then
                 local top = w.sellAlerts[1]
-                if AM.region and AM.region.watchlist and AM.region.watchlist[top.id] then
+                if AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()[top.id] then
                     state.selectedKey = top.id
                     state.marketLens = "SELL"
                     UI.Refresh()
@@ -794,22 +809,27 @@ local function buildMarketTab(parent)
     itemSub:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
     p._itemSub = itemSub
 
-    local horizons = { { "7D", 7 }, { "14D", 14 }, { "30D", 30 }, { "ALL", 0 } }
+    local horizons = { { "24H", 1 }, { "48H", 2 }, { "7D", 7 }, { "14D", 14 }, { "30D", 30 }, { "ALL", 0 } }
     p._horizonBtns = {}
     local prevH = nil
     for i = #horizons, 1, -1 do
         local label, days = horizons[i][1], horizons[i][2]
-        local hb = makeButton(main, label, 36, 20, function()
+        local hb = makeButton(main, label, 32, 20, function()
             AM.settings.horizonDays = days
             UI.Refresh()
         end)
         if not prevH then
             hb:SetPoint("TOPRIGHT", main, "TOPRIGHT", -12, -10)
         else
-            hb:SetPoint("RIGHT", prevH, "LEFT", -4, 0)
+            hb:SetPoint("RIGHT", prevH, "LEFT", -3, 0)
         end
         p._horizonBtns[days] = hb
         prevH = hb
+    end
+    if prevH then
+        itemTitle:SetPoint("RIGHT", prevH, "LEFT", -8, 0)
+        itemTitle:SetJustifyH("LEFT")
+        itemTitle:SetWordWrap(false)
     end
 
     local baro = CreateFrame("Frame", nil, main, "BackdropTemplate")
@@ -897,7 +917,7 @@ local function buildMarketTab(parent)
             alertPop:Hide()
             return
         end
-        local entry = AM.region and AM.region.watchlist and AM.region.watchlist[state.selectedKey]
+        local entry = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()[state.selectedKey]
         local prefill = ""
         if entry and type(entry.targetPct) == "number" and entry.targetPct < 0 then
             prefill = string.format("%.0f%%", entry.targetPct)
@@ -1024,6 +1044,16 @@ local function buildMarketTab(parent)
     chart:SetPoint("TOPLEFT", baro, "BOTTOMLEFT", 0, -8)
     chart:SetPoint("BOTTOMRIGHT", strip, "TOPRIGHT", 0, 8)
     p._chart = chart
+    chart:SetPointRemoveHandler(function(sample)
+        local itemID = state.selectedKey
+        if type(itemID) ~= "number" or not AM.region then return end
+        local detail = string.format("%s (ID %d)\n%s\nCheapest: %s",
+            p._selectedItemName or ("Item #" .. itemID), itemID,
+            date("%Y-%m-%d %H:%M:%S", sample.t), AM.Core.FormatGold(sample.min))
+        StaticPopup_Show("AZMET_REMOVE_CHART_POINT", detail, nil, {
+            region = AM.region, itemID = itemID, sample = sample, t = sample.t, price = sample.min,
+        })
+    end)
 
     local function layoutSide()
         local pw = p:GetWidth()
@@ -1391,7 +1421,7 @@ local function onEssRowEnter(self)
 end
 
 local function refreshMarket(p)
-    local horizon = AM.settings.horizonDays or 14
+    local horizon = AM.settings.horizonDays or 7
     local minSamples = AM.settings.minSamples or 5
 
     -- Refresh Actionable Weather strip (held spikes + target deal hits + watchlist dips)
@@ -1441,7 +1471,7 @@ local function refreshMarket(p)
     local isFlipMode = (state.marketSideMode == "FLIPPER")
     local isDeMode = (state.marketSideMode == "DESNIPE")
     local isWlMode = (not isEssMode) and (not isFlipMode) and (not isDeMode)
-    if isWlMode and state.selectedKey ~= AM.INDEX_KEY and not AM.region.watchlist[state.selectedKey] then
+    if isWlMode and state.selectedKey ~= AM.INDEX_KEY and not AM.Core.GetWatchlist()[state.selectedKey] then
         state.selectedKey = (#wl > 0) and wl[1].id or AM.INDEX_KEY
     end
     if p._wlModeBtn then p._wlModeBtn:SetActive(isWlMode) end
@@ -2016,7 +2046,7 @@ local function refreshMarket(p)
             p._baroReceipt:SetPoint("BOTTOMLEFT", 10, 5)
             p._baroReceipt:SetPoint("RIGHT", p._findBtn, "LEFT", -10, 0)
         end
-        local entry = AM.region.watchlist[state.selectedKey]
+        local entry = AM.Core.GetWatchlist()[state.selectedKey]
         local essItem = essByID[state.selectedKey]
         local flipItem = flipByID[state.selectedKey]
         local deItem = deByID[state.selectedKey]

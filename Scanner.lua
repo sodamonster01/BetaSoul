@@ -76,10 +76,11 @@ local MAX_DEAL_PING_LINES = 5
 
 local function announceDealHits()
     if not AM.settings or AM.settings.dealAlertChat == false then return end
-    if not AM.region or type(AM.region.watchlist) ~= "table" then return end
+    local wl = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()
+    if not AM.region or type(wl) ~= "table" then return end
     if not (AM.Stats and AM.Stats.GetItemMarketSummary and AM.Core and AM.Core.GetEffectiveWatchTarget) then return end
     local hits = 0
-    for itemID, entry in pairs(AM.region.watchlist) do
+    for itemID, entry in pairs(wl) do
         if type(entry) == "table" and (entry.targetBuy or entry.targetPct) then
             local okS, sum = pcall(AM.Stats.GetItemMarketSummary, itemID)
             if okS and type(sum) == "table" and sum.min and sum.min > 0 then
@@ -327,7 +328,8 @@ end
 -- Fallback for random-suffix gear (e.g. "Defender Boots of the Owl / Eagle"):
 -- Queries Browse by exact item name and aggregates every matching itemID across all suffixes.
 local function sendBrowseFallback(itemID)
-    local entry = AM.region and AM.region.watchlist[itemID]
+    local wl = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()
+    local entry = wl and wl[itemID]
     local name = entry and entry.name
     if not name or name == "" or name:match("^Item #") or not C_AuctionHouse or not C_AuctionHouse.SendBrowseQuery then
         return false
@@ -519,7 +521,7 @@ local function beginReplicateProcessing()
         local isTG = ctx.isTG
 
         -- Process in <= 8ms frame slices so FPS stays smooth
-        local watchlist = AM.region and AM.region.watchlist
+        local watchlist = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()
         while ctx.idx < ctx.total do
             local repName, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _, itemId =
                 C_AuctionHouse.GetReplicateItemInfo(ctx.idx)
@@ -655,7 +657,7 @@ local function beginReplicateProcessing()
         end
 
         local updatedWatched = 0
-        for itemID in pairs(AM.region.watchlist) do
+        for itemID in pairs(AM.Core.GetWatchlist()) do
             local rec = byItem[itemID]
             if rec then
                 local p25, med, p75, top5Qty = rec.min, rec.min, rec.min, rec.qty
@@ -934,7 +936,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
         local itemID = arg1
         local isPendingSearch = pendingBuy and pendingBuy.status == "SEARCHING" and pendingBuy.itemID == itemID
-        if itemID and AM.region and (AM.region.watchlist[itemID] or isPendingSearch or (state.scanning and itemID == state.currentID)) then
+        if itemID and AM.region and (AM.Core.GetWatchlist()[itemID] or isPendingSearch or (state.scanning and itemID == state.currentID)) then
             processCommodityResults(itemID)
         end
         if isPendingSearch then
@@ -964,7 +966,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         local itemKey = arg1
         local itemID = itemKey and itemKey.itemID
         local found = false
-        if itemID and AM.region and (AM.region.watchlist[itemID] or (state.scanning and itemID == state.currentID)) then
+        if itemID and AM.region and (AM.Core.GetWatchlist()[itemID] or (state.scanning and itemID == state.currentID)) then
             found = processItemResults(itemKey)
         end
         if state.scanning and itemID == state.currentID then

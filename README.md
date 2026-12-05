@@ -22,6 +22,8 @@ Zero external libraries (no Ace3 / LibStub / LibDBIcon), zero `COMBAT_LOG_EVENT_
 2. Enable **Azeroth Meteorology** at Character Select.
 3. Click the circular **`AM`** icon on the minimap ring (or the AH title-bar dock button) or run `/am` (`/am help` for all commands).
 
+To remove an outlier, select its item in Market, right-click directly on the chart point, and confirm the item, time, and price. Only that item's history point is removed; the basket and chart statistics recalculate. The separate full-scan cache remains unchanged and may still supply current prices or other analytics. Removed samples are retained in SavedVariables for recovery; there is no in-game undo button.
+
 ## The Forever Zero-Library Suite
 All four addons are 100% standalone, zero-library, zero-CLEU, and share a unified circular minimap ring (`AM` · `VIG` · `CHR` · `CEN`) with optional read-only cross-addon synergies:
 

@@ -589,7 +589,7 @@ end
 local function onAnalyticsTrackClick(self)
     local id = self._itemID
     if not id then return end
-    if AM.region.watchlist[id] then
+    if AM.Core.GetWatchlist()[id] then
         state.selectedKey = id
         state.activeTab = "MARKET"
         UI.Refresh()
@@ -1189,7 +1189,7 @@ local function refreshAnalytics(p)
             p._rows[i] = r
         end
 
-        local tracked = AM.region.watchlist[item.id] ~= nil
+        local tracked = AM.Core.GetWatchlist()[item.id] ~= nil
         r:SetWidth(rowW)
         styleBox(r, COLORS.bg, COLORS.border)
         r:ClearAllPoints()

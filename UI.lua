@@ -845,8 +845,8 @@ end)
 -- Open via header gear button, /am breakers, or /am settings. Escape closes.
 -- Every switch persists in SavedVariables (AzerothMeteorologyDB) and applies instantly.
 -- =========================================================================
-local BP_W, BP_H     = 460, 500
-local BP_CONTENT_W   = 420
+local BP_W, BP_H     = 500, 520
+local BP_CONTENT_W   = 460
 local BP_ROW_H       = 32
 local BP_ROW_GAP     = 4
 local BP_SECTION_H   = 26
@@ -889,6 +889,10 @@ local function bpApplyNodeMap()
     if AM.NodeMap and AM.NodeMap.Refresh then AM.NodeMap.Refresh() end
 end
 
+local function bpApplyWatchlist()
+    AM.Notify("WATCHLIST_CHANGED")
+end
+
 -- store = "db" reads AM.db (account root); default reads AM.settings.
 -- minimal: true = MINIMAL keeps ON · false = MINIMAL turns OFF · nil = MINIMAL leaves as-is
 local BREAKER_GROUPS = {
@@ -904,6 +908,12 @@ local BREAKER_GROUPS = {
             { key = "showTooltips", name = "Item & World Tooltips", cmd = "/am tooltips", minimal = true,
               desc = "Adds live AH price, typical price, seen range, buy/sell signal, supply burn, Disenchant EV, owned-across-alts, your buy/sell averages and Craft Cost to item tooltips, plus Mob EV / bounty rank on mob tooltips and Ore/Herb value on gathering-node tooltips.",
               off = "Every AM line disappears from item, mob and gathering-node tooltips. Same switch as the header TIPS button." },
+            { key = "shiftOnlyTooltips", name = "Shift-Only Tooltips", default = false, minimal = false,
+              desc = "When ON, AM keeps item, mob and gathering tooltips completely vanilla unless you are holding Shift (requires Item & World Tooltips ON).",
+              off = "AM tooltip blocks show normally on every mouseover whenever Item & World Tooltips is ON (default)." },
+            { key = "loginBanner", name = "Login Chat Banner", default = false, minimal = false,
+              desc = "Prints a startup summary line in chat when logging in or reloading.",
+              off = "Silent login with zero chat messages on login or /reload (default)." },
             { key = "showBagValues", name = "Bag Value Overlays", cmd = "/am bagvals", apply = bpApplyBagVals, minimal = false,
               desc = "Draws compact per-stack value text (e.g. 7.6g, 85s) on bag and bank item icons. Green = sell (above typical), Orange = flat, Red = hold (below typical).",
               off = "All slot value overlays are hidden immediately on bags and bank." },
@@ -958,6 +968,9 @@ local BREAKER_GROUPS = {
             { key = "trackLoot", name = "Mob & Node Loot Tracking", cmd = "/am farm", minimal = true,
               desc = "Records every loot window: Mob EV per kill (incl. skinning), gathering node EV, World Map node pin locations, Farm Heatmap kills, and active Farm Session gold/hr.",
               off = "Looting records nothing: Mob EV, node EV, new node pins, heatmap cells and farm sessions stop growing. Existing data is kept." },
+            { key = "sharedWatchlist", name = "Shared Alt Watchlist", default = true, apply = bpApplyWatchlist, minimal = nil,
+              desc = "When ON, all characters on this realm/faction share one unified Watchlist (full parity across alts). AH price history is always shared either way.",
+              off = "Each character keeps its own independent Watchlist (seeded from your shared list the first time you decouple so it does not start blank). Flipping back ON restores the shared list without deleting per-alt lists." },
         },
     },
 }
@@ -971,8 +984,10 @@ end
 
 local function breakerGet(def)
     local tbl = (def.store == "db") and AM.db or AM.settings
-    if type(tbl) ~= "table" then return true end
-    return tbl[def.key] ~= false
+    if type(tbl) ~= "table" then return def.default ~= false end
+    local v = tbl[def.key]
+    if v == nil then return def.default ~= false end
+    return v == true
 end
 
 local function breakerSet(def, value)
@@ -1064,7 +1079,13 @@ local function bpApplyBulk(mode)
     local changed = 0
     for _, def in ipairs(BREAKER_DEFS) do
         local target
-        if mode == "ALL" then target = true else target = def.minimal end
+        if mode == "ALL" then
+            target = (def.key ~= "shiftOnlyTooltips")
+        elseif mode == "DEFAULTS" then
+            target = (def.default ~= false)
+        else
+            target = def.minimal
+        end
         if target ~= nil and breakerGet(def) ~= target then
             breakerSet(def, target)
             changed = changed + 1
@@ -1078,12 +1099,21 @@ end
 
 local function bpAllOn_OnClick()
     local n = bpApplyBulk("ALL")
-    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Breaker Panel: ALL ON — %d module(s) switched back on.", n))
+    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Breaker Panel: ALL ON — %d module(s) switched on.", n))
+end
+
+local function bpDefaults_OnClick()
+    local n = bpApplyBulk("DEFAULTS")
+    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Breaker Panel reset to factory defaults (%d change(s)).", n))
 end
 
 local function bpMinimal_OnClick()
     local n = bpApplyBulk("MINIMAL")
-    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Breaker Panel: MINIMAL — %d module(s) switched off. Click ALL ON to restore.", n))
+    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Breaker Panel: MINIMAL — %d module(s) switched off. Click DEFAULTS or ALL ON to restore.", n))
+end
+
+local function bpResetPos_OnClick()
+    if AM.Core and AM.Core.ResetPositions then AM.Core.ResetPositions() end
 end
 
 local function bpClose_OnClick()
@@ -1186,12 +1216,16 @@ local function buildBreakerPanel()
     local closeBtn = makeButton(hdr, "×", 22, 20, bpClose_OnClick)
     closeBtn:SetPoint("TOPRIGHT", hdr, "TOPRIGHT", -6, -5)
 
-    local minBtn = makeButton(hdr, "MINIMAL", 60, 20, bpMinimal_OnClick)
+    local minBtn = makeButton(hdr, "MINIMAL", 54, 20, bpMinimal_OnClick)
     minBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
     minBtn._label:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
 
-    local allBtn = makeButton(hdr, "ALL ON", 54, 20, bpAllOn_OnClick)
-    allBtn:SetPoint("RIGHT", minBtn, "LEFT", -4, 0)
+    local defBtn = makeButton(hdr, "DEFAULTS", 60, 20, bpDefaults_OnClick)
+    defBtn:SetPoint("RIGHT", minBtn, "LEFT", -4, 0)
+    defBtn._label:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+
+    local allBtn = makeButton(hdr, "ALL ON", 48, 20, bpAllOn_OnClick)
+    allBtn:SetPoint("RIGHT", defBtn, "LEFT", -4, 0)
     allBtn._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
 
     local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -1199,9 +1233,9 @@ local function buildBreakerPanel()
     title:SetPoint("RIGHT", allBtn, "LEFT", -8, 0)
     title:SetJustifyH("LEFT")
     if title.SetWordWrap then title:SetWordWrap(false) end
-    title:SetFont(STANDARD_TEXT_FONT, 12, "OUTLINE")
+    title:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
     title:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
-    title:SetText("AZEROTH METEOROLOGY |cff64748b// BREAKER PANEL|r")
+    title:SetText("AZEROTH METEOROLOGY |cff64748b// BREAKERS|r")
 
     local sub = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     sub:SetPoint("LEFT", hdr, "BOTTOMLEFT", 12, 12)
@@ -1215,8 +1249,14 @@ local function buildBreakerPanel()
     UI.AttachTooltip(allBtn, {
         title = "ALL ON",
         lines = {
-            "Flips every breaker back ON (the defaults) and applies the change immediately.",
+            "Flips all feature breakers ON (keeps Shift-Only Tooltips OFF so tooltips stay visible without holding Shift).",
             { "No data is touched; this only re-enables modules.", 0.58, 0.64, 0.72 },
+        },
+    })
+    UI.AttachTooltip(defBtn, {
+        title = "DEFAULTS",
+        lines = {
+            "Resets every breaker to its factory default (standard features ON; Shift-Only Tooltips and Login Chat Banner OFF).",
         },
     })
 
@@ -1276,9 +1316,16 @@ local function buildBreakerPanel()
     end
     content:SetHeight(math.max(10, y))
 
+    local resetPosBtn = makeButton(p, "RESET POS", 68, 18, bpResetPos_OnClick)
+    resetPosBtn:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -10, 6)
+    UI.AttachTooltip(resetPosBtn, {
+        title = "Reset Positions",
+        lines = { "Resets the Trading Terminal size/position (STD centered), AM minimap icon, AH dock, and Drop button back to defaults." },
+    })
+
     local footer = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     footer:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 12, 9)
-    footer:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -12, 9)
+    footer:SetPoint("RIGHT", resetPosBtn, "LEFT", -8, 0)
     footer:SetJustifyH("LEFT")
     footer:SetFont(STANDARD_TEXT_FONT, 9, "")
     footer:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
@@ -1318,9 +1365,74 @@ function UI.ToggleBreakerPanel()
     end
 end
 
+-- =========================================================================
+-- NATIVE BLIZZARD OPTIONS -> ADDONS PANEL (Esc -> Options -> AddOns)
+-- =========================================================================
+local amOptionsRegistered = false
+local function registerBlizzardOptions()
+    if amOptionsRegistered then return end
+    amOptionsRegistered = true
+    local panel = CreateFrame("Frame", "AzerothMeteorologyOptionsPanel")
+    panel.name = "Azeroth Meteorology"
+
+    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("Azeroth Meteorology  |cff64748bv" .. tostring(AM.VERSION) .. "|r")
+
+    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+    desc:SetWidth(540)
+    desc:SetJustifyH("LEFT")
+    desc:SetText("Local macro-economy observatory, AH scanners, Target-Mat DE sourcing, Craft Profit, Farm Heatmap, and Bank-Alt logistics for WoW: Forever.")
+
+    local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    openBtn:SetSize(180, 26)
+    openBtn:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -18)
+    openBtn:SetText("Open Trading Terminal")
+    openBtn:SetScript("OnClick", function()
+        if UI.Toggle then UI.Toggle() end
+    end)
+
+    local brkBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    brkBtn:SetSize(170, 26)
+    brkBtn:SetPoint("LEFT", openBtn, "RIGHT", 10, 0)
+    brkBtn:SetText("Open Breaker Panel")
+    brkBtn:SetScript("OnClick", function()
+        if UI.OpenBreakerPanel then UI.OpenBreakerPanel() end
+    end)
+
+    local rstBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    rstBtn:SetSize(170, 26)
+    rstBtn:SetPoint("LEFT", brkBtn, "RIGHT", 10, 0)
+    rstBtn:SetText("Reset Window Positions")
+    rstBtn:SetScript("OnClick", function()
+        if AM.Core and AM.Core.ResetPositions then AM.Core.ResetPositions() end
+    end)
+
+    local cmds = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cmds:SetPoint("TOPLEFT", openBtn, "BOTTOMLEFT", 0, -18)
+    cmds:SetWidth(540)
+    cmds:SetJustifyH("LEFT")
+    cmds:SetText("|cff38bdf8Slash Commands:|r  /am (terminal)  ·  /am breakers (settings)  ·  /am de <mat>  ·  /am heat  ·  /am help")
+
+    if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
+        local ok, cat = pcall(Settings.RegisterCanvasLayoutCategory, panel, panel.name)
+        if ok and cat then pcall(Settings.RegisterAddOnCategory, cat) end
+    elseif InterfaceOptions_AddCategory then
+        pcall(InterfaceOptions_AddCategory, panel)
+    end
+end
+
 -- Keep switches + header TIPS/AUTO in sync with slash commands, map HEAT, and Mail Prof toggles
 AM.Subscribe(function(event)
-    if event == "BREAKERS_SYNC" or event == "MINIMAP_TOGGLE" or event == "BAGVALS_TOGGLE" then
+    if event == "DB_READY" then
+        registerBlizzardOptions()
+    elseif event == "POSITIONS_RESET" then
+        ensureMinimapButton()
+        ensureAHDock()
+        if mainFrame then applyWindowSizeMode(mainFrame, "STD", true) end
+        if AM.Logistics and AM.Logistics.ApplyBreakers then AM.Logistics.ApplyBreakers() end
+    elseif event == "BREAKERS_SYNC" or event == "MINIMAP_TOGGLE" or event == "BAGVALS_TOGGLE" then
         UI.RefreshBreakerPanel()
         if mainFrame then updateHeaderToggles(mainFrame) end
     end

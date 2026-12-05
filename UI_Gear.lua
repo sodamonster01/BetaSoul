@@ -256,7 +256,7 @@ end
 local function onGearAlertClick(self)
     local id = self._itemID
     if not id then return end
-    if not (AM.region and AM.region.watchlist and AM.region.watchlist[id]) then
+    if not (AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()[id]) then
         AM.Core.AddWatchItem(id)
     end
     state.marketSideMode = "WATCHLIST"
@@ -512,7 +512,7 @@ local function refreshGear(p)
             r._ilvl:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
             r._ilvl:SetText(string.format("iLvl %d (+%d)", it.ilvl, it.deltaIlvl))
             r._price:SetText(AM.Core.FormatGold(it.min, true))
-            local wlEntry = AM.region and AM.region.watchlist and AM.region.watchlist[it.id]
+            local wlEntry = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()[it.id]
             local gSum = wlEntry and AM.Stats and AM.Stats.GetItemMarketSummary and AM.Stats.GetItemMarketSummary(it.id)
             local effTgt, tgtLbl = AM.Core.GetEffectiveWatchTarget(wlEntry, gSum and gSum.median)
             local hasTarget = (tgtLbl ~= nil)

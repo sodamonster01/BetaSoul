@@ -289,7 +289,14 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         end
     end
 
-    local horizonLabel = (horizonDays and horizonDays > 0) and (horizonDays .. "d") or "all-time"
+    local horizonLabel = "all-time"
+    if horizonDays == 1 then
+        horizonLabel = "24h"
+    elseif horizonDays == 2 then
+        horizonLabel = "48h"
+    elseif horizonDays and horizonDays > 0 then
+        horizonLabel = horizonDays .. "d"
+    end
     local sign = delta >= 0 and "+" or ""
 
     if (pct >= 75 or delta >= 12) and (not sr or sr < 1.6) then
@@ -382,8 +389,14 @@ function Stats.GetRollingMedian(itemID)
     local st = AM.region.realmStats and AM.region.realmStats[itemID]
     if st and type(st.p) == "table" and #st.p >= 2 then
         local vals = {}
+        local cached = AM.region.realmLatest and AM.region.realmLatest[itemID]
+        local pulses = type(AM.region.macroPulses) == "table" and AM.region.macroPulses or {}
         for i = 1, #st.p do
-            if st.p[i] and st.p[i] > 0 then table.insert(vals, st.p[i]) end
+            local p = st.p[i]
+            local t = AM.Core.GetRealmSampleTime(st, cached, pulses, i, #st.p)
+            if p and p > 0 and not AM.Core.IsExcludedHistoryPoint(itemID, t, p) then
+                table.insert(vals, p)
+            end
         end
         if #vals >= 2 then
             table.sort(vals)
@@ -898,8 +911,9 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
     end)
 
     -- 2. Watchlisted items currently on sale below rolling median + custom Target-Price Deal Hits
-    if type(AM.region.watchlist) == "table" then
-        for itemID, entry in pairs(AM.region.watchlist) do
+    local wl = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()
+    if type(wl) == "table" then
+        for itemID, entry in pairs(wl) do
             local sum = Stats.GetItemMarketSummary(itemID)
             local itemName = (entry and entry.name) or AM.Core.GetItemInfo(itemID) or ("Item #" .. itemID)
             local effTarget, tgtLabel = AM.Core.GetEffectiveWatchTarget(entry, sum and sum.median)

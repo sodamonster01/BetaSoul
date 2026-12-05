@@ -474,8 +474,9 @@ local function ensureNameMetaCache()
             end
         end
     end
-    if AM.region and AM.region.watchlist then
-        for id, w in pairs(AM.region.watchlist) do
+    local wl = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()
+    if wl then
+        for id, w in pairs(wl) do
             if type(w) == "table" and type(w.name) == "string" and w.name ~= "" then
                 local numID = tonumber(id)
                 if numID then

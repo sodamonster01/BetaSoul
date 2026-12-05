@@ -129,6 +129,10 @@ function Chart.Create(parent)
         f:Redraw()
     end
 
+    function f:SetPointRemoveHandler(handler)
+        f._pointRemoveHandler = handler
+    end
+
     function f:SetCashflow(buckets)
         f._analysis = nil
         f._networth = nil
@@ -370,7 +374,7 @@ function Chart.Create(parent)
         local analysis = f._analysis
         local samples = analysis and analysis.windowSamples
         if not samples or #samples == 0 then
-            emptyText:SetText("NO TELEMETRY RECORDED\nVisit the Auction House to log your first scan.")
+            emptyText:SetText("NO AUCTION HOUSE DATA YET\nVisit any Auctioneer and click FULL AH (or SCAN AH) in the top-right\nto light up prices, tooltips, flips, and deal alerts.")
             emptyText:Show()
             return
         end
@@ -544,15 +548,24 @@ function Chart.Create(parent)
         end
         f._points = pts
 
-        -- 6. X-axis date labels (deduplicated; uses HH:MM if all scans are on the same day)
+        -- 6. X-axis date/time labels (deduplicated; uses HH:MM on same day, MM/DD HHh on <= 52h micro-trend views)
         local xIndices = (n == 1) and { 1 } or ((n == 2) and { 1, 2 } or { 1, math.floor((n + 1) / 2), n })
+        local spanSec = (n > 1) and (pts[n].sample.t - pts[1].sample.t) or 0
         local firstDay = AM.Core.FormatDateAxis(pts[1].sample.t)
         local lastDay = AM.Core.FormatDateAxis(pts[n].sample.t)
         local sameDay = (n > 1 and firstDay == lastDay)
+        local shortSpan = (n > 1 and spanSec <= (52 * 3600))
         local seenLabels = {}
         for _, idx in ipairs(xIndices) do
             local p = pts[idx]
-            local lblTxt = sameDay and date("%H:%M", p.sample.t) or AM.Core.FormatDateAxis(p.sample.t)
+            local lblTxt
+            if sameDay then
+                lblTxt = date("%H:%M", p.sample.t)
+            elseif shortSpan then
+                lblTxt = date("%m/%d %Hh", p.sample.t)
+            else
+                lblTxt = AM.Core.FormatDateAxis(p.sample.t)
+            end
             if lblTxt ~= "" and not seenLabels[lblTxt] then
                 seenLabels[lblTxt] = true
                 local xl = labelPool:Acquire()
@@ -581,6 +594,24 @@ function Chart.Create(parent)
         end
     end
 
+    local function pointUnderCursor(self)
+        local scale = self:GetEffectiveScale()
+        local cx, cy = GetCursorPosition()
+        local left, bottom = self:GetLeft(), self:GetBottom()
+        if not left or not bottom then return nil end
+        local x, y = cx / scale - left, cy / scale - bottom
+        local best, bestDist = nil, 12 * 12
+        for i = 1, #self._points do
+            local p = self._points[i]
+            local dx, dy = p.x - x, p.y - y
+            local d = dx * dx + dy * dy
+            if d <= bestDist then
+                best, bestDist = p, d
+            end
+        end
+        return best
+    end
+
     local function onChartHoverUpdate(self)
         if not self:IsMouseOver() or #self._points == 0 then
             hideCrosshair()
@@ -592,18 +623,21 @@ function Chart.Create(parent)
         if not left then return end
         local localX = cx - left
 
-        local best, bestDist = nil, math.huge
-        for i = 1, #self._points do
-            local p = self._points[i]
-            local d = math.abs(p.x - localX)
-            if d < bestDist then
-                bestDist = d
-                best = p
+        local best = pointUnderCursor(self)
+        if not best then
+            local bestDist = math.huge
+            for i = 1, #self._points do
+                local p = self._points[i]
+                local d = math.abs(p.x - localX)
+                if d < bestDist then
+                    bestDist = d
+                    best = p
+                end
             end
-        end
-        if not best or bestDist > 48 then
-            hideCrosshair()
-            return
+            if not best or bestDist > 48 then
+                hideCrosshair()
+                return
+            end
         end
         if best == self._lastHoverBest and tip:IsShown() then
             return
@@ -657,6 +691,9 @@ function Chart.Create(parent)
                     table.insert(lines, "Mid Book: " .. AM.Core.FormatGold(s.med))
                 end
                 table.insert(lines, "Listed: " .. AM.Core.FormatQty(s.qty) .. (s.top5Qty and (" (" .. AM.Core.FormatQty(s.top5Qty) .. " near floor)") or ""))
+                if self._pointRemoveHandler then
+                    table.insert(lines, "Right-click the point to remove")
+                end
             end
         end
         tipText:SetText(table.concat(lines, "\n"))
@@ -683,6 +720,13 @@ function Chart.Create(parent)
     f:SetScript("OnHide", function(self)
         self:SetScript("OnUpdate", nil)
         hideCrosshair()
+    end)
+
+    f:SetScript("OnMouseUp", function(self, button)
+        if button ~= "RightButton" or not self._pointRemoveHandler or self._isIndex
+            or self._cashflow or self._networth then return end
+        local point = pointUnderCursor(self)
+        if point and point.sample then self._pointRemoveHandler(point.sample) end
     end)
 
     f:SetScript("OnSizeChanged", function(self)

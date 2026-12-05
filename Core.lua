@@ -259,7 +259,7 @@ function Core.InitDB()
     end
     local s = db.settings
     if s.autoScanOnAH == nil then s.autoScanOnAH = true end
-    if s.horizonDays == nil then s.horizonDays = 14 end
+    if s.horizonDays == nil then s.horizonDays = 7 end
     if s.minSamples == nil then s.minSamples = 5 end
     if s.sellDuration == nil then s.sellDuration = 2 end -- 1=12h, 2=24h, 3=48h
     if s.skipBait == nil then s.skipBait = true end
@@ -285,6 +285,9 @@ function Core.InitDB()
     if s.showNodeMap == nil then s.showNodeMap = true end
     if s.dealAlertChat == nil then s.dealAlertChat = true end
     if s.trackLoot == nil then s.trackLoot = true end
+    if s.sharedWatchlist == nil then s.sharedWatchlist = true end
+    if s.shiftOnlyTooltips == nil then s.shiftOnlyTooltips = false end
+    if s.loginBanner == nil then s.loginBanner = false end
     if type(s.window) ~= "table" then
         s.window = { point = "CENTER", x = 0, y = 0, w = 860, h = 540 }
     end
@@ -315,6 +318,7 @@ function Core.InitDB()
     end
     local r = db.regions[rk]
     if type(r.watchlist) ~= "table" then r.watchlist = {} end
+    if type(r.charWatchlists) ~= "table" then r.charWatchlists = {} end
     if type(r.history) ~= "table" then r.history = {} end
     if type(r.realmLatest) ~= "table" then r.realmLatest = {} end
     if type(r.realmStats) ~= "table" then r.realmStats = {} end
@@ -468,6 +472,49 @@ function Core.ParseItemID(input)
 end
 
 -- Backfill watchlist chart history from past FULL AH scans stored in realmStats (+ macroPulses timestamps)
+function Core.GetRealmSampleTime(st, cached, pulses, i, n)
+    if type(st.ts) == "table" and type(st.ts[i]) == "number" and st.ts[i] > 0 then
+        return st.ts[i]
+    end
+    if #pulses >= n then
+        local pulse = pulses[#pulses - n + i]
+        if pulse and pulse.t and pulse.t > 0 then return pulse.t end
+    end
+    local fallbackEnd = (st.lastSampleT and st.lastSampleT > 0 and st.lastSampleT)
+        or (cached and cached.t) or time()
+    return fallbackEnd - ((n - i) * 900)
+end
+
+function Core.IsExcludedHistoryPoint(itemID, timestamp, price)
+    local excluded = AM.region and AM.region.excludedHistory and AM.region.excludedHistory[itemID]
+    if type(excluded) ~= "table" then return false end
+    for i = 1, #excluded do
+        local sample = excluded[i]
+        if sample.t == timestamp and sample.min == price then return true end
+    end
+    return false
+end
+
+function Core.RemoveHistoryPoint(region, itemID, sample, timestamp, price)
+    if region ~= AM.region or type(itemID) ~= "number" or itemID <= 0
+        or type(sample) ~= "table" or sample.t ~= timestamp or sample.min ~= price then
+        return false
+    end
+    local hist = region and region.history and region.history[itemID]
+    if type(hist) ~= "table" then return false end
+    for i = 1, #hist do
+        if hist[i] == sample then
+            if type(region.excludedHistory) ~= "table" then region.excludedHistory = {} end
+            if type(region.excludedHistory[itemID]) ~= "table" then region.excludedHistory[itemID] = {} end
+            table.insert(region.excludedHistory[itemID], sample)
+            table.remove(hist, i)
+            AM.Notify("HISTORY_UPDATED", itemID)
+            return true
+        end
+    end
+    return false
+end
+
 function Core.SeedHistoryFromRealmStats(itemID)
     if not AM.region or not itemID then return 0 end
     local hist = AM.region.history[itemID]
@@ -483,31 +530,18 @@ function Core.SeedHistoryFromRealmStats(itemID)
     if st and type(st.p) == "table" and #st.p > 0 then
         local prices = st.p
         local nP = #prices
-        local tsArr = (type(st.ts) == "table") and st.ts or nil
         local qArr = (type(st.q) == "table") and st.q or nil
         local pulses = (type(AM.region.macroPulses) == "table") and AM.region.macroPulses or {}
-        local nPulses = #pulses
-        local fallbackEnd = (st.lastSampleT and st.lastSampleT > 0 and st.lastSampleT)
-            or (cached and cached.t) or time()
         local defaultQty = (cached and cached.qty) or 1
         local defaultListings = (cached and cached.listings) or 1
 
         for i = 1, nP do
             local p = prices[i]
             if type(p) == "number" and p > 0 then
-                local t = nil
-                if tsArr and type(tsArr[i]) == "number" and tsArr[i] > 0 then
-                    t = tsArr[i]
-                elseif nPulses >= nP then
-                    local pulse = pulses[nPulses - nP + i]
-                    t = pulse and pulse.t or nil
-                end
-                if not t or t <= 0 then
-                    t = fallbackEnd - ((nP - i) * 900)
-                end
+                local t = Core.GetRealmSampleTime(st, cached, pulses, i, nP)
 
                 -- Skip if history already has a point within 10 minutes of this timestamp
-                local dup = false
+                local dup = Core.IsExcludedHistoryPoint(itemID, t, p)
                 for j = 1, #hist do
                     if hist[j] and hist[j].t and math.abs(hist[j].t - t) < 600 then
                         dup = true
@@ -530,7 +564,8 @@ function Core.SeedHistoryFromRealmStats(itemID)
                 end
             end
         end
-    elseif cached and cached.min and cached.min > 0 and #hist == 0 then
+    elseif cached and cached.min and cached.min > 0 and #hist == 0
+        and not Core.IsExcludedHistoryPoint(itemID, cached.t, cached.min) then
         table.insert(hist, {
             t = cached.t or time(),
             min = cached.min,
@@ -553,12 +588,53 @@ function Core.SeedHistoryFromRealmStats(itemID)
     return added
 end
 
+function Core.GetWatchlistCharKey()
+    local n = (UnitName and UnitName("player")) or "Unknown"
+    local r = (GetRealmName and GetRealmName()) or "Realm"
+    return n .. "-" .. r
+end
+
+-- Returns shared AM.region.watchlist when Shared Alt Watchlist is ON, or this character's own
+-- decoupled watchlist when OFF (first-time decoupled alts seed a non-destructive copy of shared).
+function Core.GetWatchlist()
+    if not AM.region then return {} end
+    if type(AM.region.watchlist) ~= "table" then AM.region.watchlist = {} end
+    if AM.settings and AM.settings.sharedWatchlist == false then
+        if type(AM.region.charWatchlists) ~= "table" then AM.region.charWatchlists = {} end
+        local ck = Core.GetWatchlistCharKey()
+        local cwl = AM.region.charWatchlists[ck]
+        if type(cwl) ~= "table" then
+            cwl = {}
+            for id, entry in pairs(AM.region.watchlist) do
+                if type(entry) == "table" then
+                    local copy = {}
+                    for k, v in pairs(entry) do copy[k] = v end
+                    cwl[id] = copy
+                end
+            end
+            AM.region.charWatchlists[ck] = cwl
+        end
+        return cwl
+    end
+    return AM.region.watchlist
+end
+
+function Core.ResetPositions()
+    if not AM.settings then return end
+    AM.settings.window = { point = "CENTER", x = 0, y = 0, w = 880, h = 550, sizeMode = "STD" }
+    AM.settings.minimapAngle = 115
+    AM.settings.dropBtnPos = nil
+    AM.settings.ahDockPos = nil
+    AM.Notify("POSITIONS_RESET")
+    print("|cff38bdf8[Azeroth Meteorology]|r Window, Minimap icon, AH dock & Drop button positions reset.")
+end
+
 function Core.AddWatchItem(itemID)
     itemID = Core.ParseItemID(itemID)
     if not itemID or itemID <= 0 then
         return false, "Invalid item ID or link."
     end
-    local wl = AM.region.watchlist
+    local wl = Core.GetWatchlist()
     if wl[itemID] then
         Core.RefreshItemMeta(itemID)
         Core.SeedHistoryFromRealmStats(itemID)
@@ -592,8 +668,9 @@ end
 
 function Core.RemoveWatchItem(itemID)
     itemID = tonumber(itemID)
-    if not itemID or not AM.region.watchlist[itemID] then return false end
-    AM.region.watchlist[itemID] = nil
+    local wl = Core.GetWatchlist()
+    if not itemID or not wl[itemID] then return false end
+    wl[itemID] = nil
     AM.Notify("WATCHLIST_CHANGED", itemID)
     return true
 end
@@ -663,13 +740,14 @@ end
 
 function Core.SetWatchTarget(itemID, value, kind)
     itemID = Core.ParseItemID(itemID)
-    if not itemID or not AM.region or not AM.region.watchlist then
+    if not itemID or not AM.region then
         return false, "Invalid item."
     end
-    if not AM.region.watchlist[itemID] then
+    local wl = Core.GetWatchlist()
+    if not wl[itemID] then
         Core.AddWatchItem(itemID)
     end
-    local entry = AM.region.watchlist[itemID]
+    local entry = wl[itemID]
     if not entry then return false, "Could not watch item." end
     if kind == "PCT" and type(value) == "number" and value ~= 0 then
         local p = -math.max(1, math.min(95, math.abs(value)))
@@ -691,7 +769,8 @@ function Core.SetWatchTarget(itemID, value, kind)
 end
 
 function Core.RefreshItemMeta(itemID)
-    local entry = AM.region and AM.region.watchlist[itemID]
+    local wl = Core.GetWatchlist()
+    local entry = wl and wl[itemID]
     if not entry then return end
     local name, _, quality, _, _, _, subType, _, _, icon, _, classID = Core.GetItemInfo(itemID)
     if name then
@@ -706,7 +785,7 @@ end
 function Core.GetSortedWatchlist()
     local list = {}
     if not AM.region then return list end
-    for itemID, entry in pairs(AM.region.watchlist) do
+    for itemID, entry in pairs(Core.GetWatchlist()) do
         Core.RefreshItemMeta(itemID)
         table.insert(list, entry)
     end
@@ -745,7 +824,7 @@ function Core.GetBagCommodities()
                         icon = icon or Core.GetItemIcon(itemID),
                         quality = quality or 1,
                         group = subType or "Trade",
-                        tracked = AM.region.watchlist[itemID] ~= nil,
+                        tracked = Core.GetWatchlist()[itemID] ~= nil,
                     })
                 end
             end
@@ -797,7 +876,7 @@ function Core.BuildMacroIndexHistory()
     local buckets = {}
     local basePrice = {}
     local itemIDs = {}
-    for itemID in pairs(AM.region.watchlist) do
+    for itemID in pairs(Core.GetWatchlist()) do
         local h = AM.region.history[itemID]
         if h and #h > 0 and h[1].min and h[1].min > 0 then
             -- Guard basket base against a single-listing bait/spike outlier on scan #1
@@ -886,8 +965,8 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         Core.InitDB()
         -- Backfill any watchlisted items that have deeper FULL AH history sitting in realmStats
-        if AM.region and type(AM.region.watchlist) == "table" then
-            for itemID in pairs(AM.region.watchlist) do
+        if AM.region then
+            for itemID in pairs(Core.GetWatchlist()) do
                 local hist = AM.region.history and AM.region.history[itemID]
                 local st = AM.region.realmStats and AM.region.realmStats[itemID]
                 if st and type(st.p) == "table" and (not hist or #hist < #st.p) then
@@ -896,6 +975,9 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
             end
         end
         AM.Notify("DB_READY")
+        if AM.settings and AM.settings.loginBanner == true then
+            print("|cff38bdf8[Azeroth Meteorology]|r v" .. AM.VERSION .. " loaded. Click |cff38bdf8AM|r on minimap or /am (/am breakers for settings).")
+        end
     elseif event == "GET_ITEM_INFO_RECEIVED" and arg1 and AM.region then
         -- Persist static gear metadata + requested Mob EV drops so WoW cache eviction never hides items
         if AM.db and type(AM.db.itemCache) == "table" and tonumber(arg1) then
@@ -916,7 +998,7 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
                 }
             end
         end
-        if AM.region.watchlist[arg1] then
+        if Core.GetWatchlist()[arg1] then
             Core.RefreshItemMeta(arg1)
             AM.Notify("WATCHLIST_CHANGED", arg1)
         elseif not Core._cacheTimer then
