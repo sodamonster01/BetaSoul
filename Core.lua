@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.10.0"
+AM.VERSION = "2.10.1"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -1484,7 +1484,12 @@ function Core.SearchAHItem(itemName)
 end
 
 -- Jump straight to an item's live Blizzard Auction House Buy screen (100% taint-free).
+-- Resets out of CommoditiesBuy/ItemBuy first so Blizzard's OnHide/OnShow lifecycle resets
+-- the buy list cleanly (preventing an endless "Searching..." spin on consecutive clicks),
+-- and waits briefly if the AH throttle system isn't ready yet.
 -- Falls back cleanly to SearchAHItem if SelectBrowseResult is unavailable on this client.
+local openBuySeq = 0
+
 function Core.OpenItemToBuy(itemID, itemName)
     if not AM.Scanner or not AM.Scanner.GetStatus().ahOpen then
         return false, "Open the Auction House first to buy."
@@ -1493,23 +1498,61 @@ function Core.OpenItemToBuy(itemID, itemName)
     if numID and numID > 0 and AuctionHouseFrame and AuctionHouseFrame:IsShown()
         and C_AuctionHouse and C_AuctionHouse.MakeItemKey
         and AuctionHouseFrame.SelectBrowseResult then
-        local jumped = false
-        local ok = pcall(function()
-            local itemKey = C_AuctionHouse.MakeItemKey(numID)
-            if not itemKey then return end
-            AuctionHouseFrame:SelectBrowseResult({
-                itemKey = itemKey,
-                totalQuantity = 1,
-                minPrice = 0,
-            })
-            local mode = AuctionHouseFrame.GetDisplayMode and AuctionHouseFrame:GetDisplayMode()
-            local dm = AuctionHouseFrameDisplayMode
-            if dm and (mode == dm.CommoditiesBuy or mode == dm.ItemBuy) then
-                jumped = true
+        if AM.Scanner.GetStatus().scanning and AM.Scanner.StopScan then
+            AM.Scanner.StopScan()
+        end
+        local itemKey = C_AuctionHouse.MakeItemKey(numID)
+        if itemKey then
+            if C_AuctionHouse.GetItemKeyInfo then
+                pcall(C_AuctionHouse.GetItemKeyInfo, itemKey)
             end
-        end)
-        if ok and jumped then
-            return true, "Opened Buy screen for " .. tostring(itemName or ("Item #" .. numID))
+            openBuySeq = openBuySeq + 1
+            local mySeq = openBuySeq
+            local dm = AuctionHouseFrameDisplayMode
+            local curMode = AuctionHouseFrame.GetDisplayMode and AuctionHouseFrame:GetDisplayMode()
+            local needsReset = dm and dm.Buy and (curMode ~= dm.Buy)
+            if needsReset and AuctionHouseFrame.SetDisplayMode then
+                pcall(AuctionHouseFrame.SetDisplayMode, AuctionHouseFrame, dm.Buy)
+            end
+
+            local function executeJump(attempt)
+                if mySeq ~= openBuySeq then return false end
+                if not (AM.Scanner and AM.Scanner.GetStatus().ahOpen) then return false end
+                if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return false end
+                if C_AuctionHouse.IsThrottledMessageSystemReady
+                    and (not C_AuctionHouse.IsThrottledMessageSystemReady())
+                    and attempt < 10 and C_Timer and C_Timer.After then
+                    C_Timer.After(0.15, function() executeJump(attempt + 1) end)
+                    return true
+                end
+                local jumped = false
+                local ok = pcall(function()
+                    AuctionHouseFrame:SelectBrowseResult({
+                        itemKey = itemKey,
+                        totalQuantity = 1,
+                        minPrice = 0,
+                    })
+                    local mode = AuctionHouseFrame.GetDisplayMode and AuctionHouseFrame:GetDisplayMode()
+                    if dm and (mode == dm.CommoditiesBuy or mode == dm.ItemBuy) then
+                        jumped = true
+                    end
+                end)
+                if ok and jumped then
+                    return true
+                end
+                if itemName and itemName ~= "" then
+                    Core.SearchAHItem(itemName)
+                end
+                return false
+            end
+
+            if needsReset and C_Timer and C_Timer.After then
+                C_Timer.After(0.05, function() executeJump(0) end)
+                return true, "Opening Buy screen for " .. tostring(itemName or ("Item #" .. numID))
+            end
+            if executeJump(0) then
+                return true, "Opened Buy screen for " .. tostring(itemName or ("Item #" .. numID))
+            end
         end
     end
     if itemName and itemName ~= "" then

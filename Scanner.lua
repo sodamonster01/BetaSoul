@@ -453,6 +453,12 @@ function Scanner.ScanSingle(itemID)
     Scanner._sendNext()
 end
 
+function Scanner.StopScan()
+    if state.scanning then
+        finishScan("AH OPEN")
+    end
+end
+
 function Scanner.ScanItemList(itemIDs)
     if not state.ahOpen then
         print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first to scan bag items.")
