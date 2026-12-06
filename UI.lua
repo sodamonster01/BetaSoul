@@ -893,6 +893,10 @@ local function bpApplyWatchlist()
     AM.Notify("WATCHLIST_CHANGED")
 end
 
+local function bpApplyChartPointDelete()
+    UI.RequestRefresh()
+end
+
 -- store = "db" reads AM.db (account root); default reads AM.settings.
 -- minimal: true = MINIMAL keeps ON · false = MINIMAL turns OFF · nil = MINIMAL leaves as-is
 local BREAKER_GROUPS = {
@@ -914,6 +918,9 @@ local BREAKER_GROUPS = {
             { key = "loginBanner", name = "Login Chat Banner", default = false, minimal = false,
               desc = "Prints a startup summary line in chat when logging in or reloading.",
               off = "Silent login with zero chat messages on login or /reload (default)." },
+            { key = "chartPointDelete", name = "Right-Click Delete Individual Data Point", default = false, minimal = false, apply = bpApplyChartPointDelete,
+              desc = "Allows right-clicking a price point on an individual item's Market chart and confirming its item, time and price to remove that one history sample. The basket and chart statistics recalculate; the separate full-scan cache is kept. Use Revert All to restore deleted samples in this market.",
+              off = "Right-clicking chart points cannot remove data. Existing history and previously removed samples are kept." },
             { key = "showBagValues", name = "Bag Value Overlays", cmd = "/am bagvals", apply = bpApplyBagVals, minimal = false,
               desc = "Draws compact per-stack value text (e.g. 7.6g, 85s) on bag and bank item icons. Green = sell (above typical), Orange = flat, Red = hold (below typical).",
               off = "All slot value overlays are hidden immediately on bags and bank." },
@@ -927,7 +934,7 @@ local BREAKER_GROUPS = {
               off = "The pill is removed from bag frames and its bag-value math stops running on every bag update." },
             { key = "showDropHelper", name = "Bag Drop Helper", apply = bpApplyLogistics, minimal = false,
               desc = "Shows the 'Drop (N)' button next to the bag search box. Each click deletes your single lowest-value gray or vendor-floor stack (never tools, food, keepers or uncommon+ gear).",
-              off = "The Drop button is removed from bag frames; AM can no longer delete anything." },
+              off = "The Drop button is removed from bag frames; AM can no longer delete bag items." },
             { key = "showMerchantFloor", name = "Merchant Floor Button", apply = bpApplyLogistics, minimal = false,
               desc = "Adds the 'AM Floor (N)' button to vendor windows. Each click sells one scanned item whose AH net is at or below its vendor price.",
               off = "The AM Floor button no longer appears on the Merchant window." },
@@ -1145,6 +1152,38 @@ local function bpPanel_OnHide()
     GameTooltip:Hide()
 end
 
+StaticPopupDialogs["AZMET_RESTORE_CHART_POINTS"] = {
+    text = "Revert ALL chart point deletions in this market?\n\n%s\n\nRestores saved deleted points for every item in this realm/faction market. Other markets are unchanged. Charts, basket and statistics will recalculate; outliers may return. Normal history limits apply on future scans.",
+    button1 = "Revert All",
+    button2 = "Cancel",
+    OnAccept = function(_, data)
+        if not data or data.region ~= AM.region or data.marketKey ~= AM.Core.GetMarketKey() then
+            print("|cffff7777[Azeroth Meteorology]|r Market changed; no chart points were restored.")
+            return
+        end
+        local restored, duplicates, skipped = AM.Core.RestoreExcludedHistory(data.region)
+        if restored == nil then
+            print("|cffff7777[Azeroth Meteorology]|r Market history is unavailable; no chart points were restored.")
+            return
+        end
+        print(string.format("|cff38bdf8[Azeroth Meteorology]|r Restored %d chart point(s); %d already present (recovery copies kept); %d invalid item(s) or sample(s) left unchanged.",
+            restored, duplicates, skipped))
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+local function bpRevertChartPoints()
+    if not AM.region then
+        print("|cffff7777[Azeroth Meteorology]|r Market history is unavailable; no chart points were restored.")
+        return
+    end
+    local key = AM.Core.GetMarketKey()
+    StaticPopup_Show("AZMET_RESTORE_CHART_POINTS", key, nil, { region = AM.region, marketKey = key })
+end
+
 local function bpCreateRow(parent, def)
     local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
     row:SetHeight(BP_ROW_H)
@@ -1159,7 +1198,7 @@ local function bpCreateRow(parent, def)
 
     local name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     name:SetPoint("LEFT", row, "LEFT", 14, 0)
-    name:SetPoint("RIGHT", row, "RIGHT", -74, 0)
+    name:SetPoint("RIGHT", row, "RIGHT", def.key == "chartPointDelete" and -188 or -74, 0)
     name:SetJustifyH("LEFT")
     if name.SetWordWrap then name:SetWordWrap(false) end
     name:SetFont(STANDARD_TEXT_FONT, 11, "")
@@ -1179,6 +1218,19 @@ local function bpCreateRow(parent, def)
     thumb:EnableMouse(false)
     sw._thumb = thumb
     row._sw = sw
+
+    if def.key == "chartPointDelete" then
+        local revert = makeButton(row, "Revert All", 108, 20, bpRevertChartPoints)
+        revert:SetPoint("RIGHT", sw, "LEFT", -5, 0)
+        UI.AttachTooltip(revert, {
+            title = "Revert all deletions",
+            lines = {
+                "Restore deleted chart points for every item in the current realm/faction market, even when the deletion breaker is OFF. Confirmation required.",
+                "Other markets are unchanged. Outliers return and chart, basket and history statistics recalculate. Normal history limits apply on later scans.",
+            },
+        })
+        row._revert = revert
+    end
 
     row._def = def
     row:SetScript("OnClick", bpRow_OnClick)
@@ -1256,7 +1308,7 @@ local function buildBreakerPanel()
     UI.AttachTooltip(defBtn, {
         title = "DEFAULTS",
         lines = {
-            "Resets every breaker to its factory default (standard features ON; Shift-Only Tooltips and Login Chat Banner OFF).",
+            "Resets every breaker to its factory default (standard features ON; Shift-Only Tooltips, Login Chat Banner and Right-Click Delete OFF).",
         },
     })
 

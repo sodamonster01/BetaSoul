@@ -14,6 +14,18 @@ local analyticsLens = "COMMODITIES" -- COMMODITIES | WEAPONS | ARMOR_TYPE | ARMO
 local analyticsSub = "ALL"
 local analyticsSort = "PRICE"       -- PRICE | CAP | QTY
 local analyticsMinListings = 2
+local ordersSort = "DEFAULT"
+
+local function orderValue(order)
+    local value = order.totalPrice
+    if type(value) == "number" and value > 0 and value < math.huge then return value end
+end
+
+local function orderPriceKind(order)
+    if order.priceKind == "buyout" then return "Buyout" end
+    if order.priceKind == "bid" then return "Bid" end
+    return "Buyout/bid?"
+end
 
 local function buildSellTab(parent)
     local p = CreateFrame("Frame", nil, parent, "BackdropTemplate")
@@ -236,19 +248,64 @@ local function buildOrdersTab(parent)
     summary:SetPoint("LEFT", 10, 0)
     summary:SetFont(STANDARD_TEXT_FONT, 12, "OUTLINE")
     summary:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+    summary:SetJustifyH("LEFT")
     p._summary = summary
+    bar:EnableMouse(true)
+    UI.AttachTooltip(bar, {
+        title = "Saved auction values",
+        lines = { "Total of known saved row values, before fees; values may be bids and snapshots may be stale.",
+            "Unknown prices are excluded. QUERY ORDERS refreshes the current character only." },
+    })
 
     local qBtn = makeButton(bar, "QUERY ORDERS", 102, 22, function()
         AM.Ledger.QueryOwnedOrders()
     end)
     qBtn:SetPoint("RIGHT", -6, 0)
+    summary:SetPoint("RIGHT", qBtn, "LEFT", -8, 0)
     UI.AttachTooltip(qBtn, {
         title = "Refresh Your Active Auctions",
-        lines = { "Fetches your current live listings from the Auction House and checks which ones are TOP vs UNDERCUT." },
+        lines = { "Queries owned listings for the current character while the Auction House is open.",
+            "Other characters' snapshots and market prices may be stale." },
     })
 
+    local sortBar = CreateFrame("Frame", nil, p, "BackdropTemplate")
+    sortBar:SetHeight(30)
+    sortBar:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -4)
+    sortBar:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -4)
+    styleBox(sortBar, COLORS.bg, COLORS.border)
+    local sortLabel = sortBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sortLabel:SetPoint("LEFT", 8, 0)
+    sortLabel:SetText("SORT:")
+    p._orderSortBtns = {}
+    local sorts = {
+        { "DEFAULT", "CHAR / NAME", 90 },
+        { "LOW", "TOTAL LOW", 86 },
+        { "HIGH", "TOTAL HIGH", 90 },
+    }
+    local previous = sortLabel
+    for _, entry in ipairs(sorts) do
+        local key = entry[1]
+        local button = makeButton(sortBar, entry[2], entry[3], 22, function()
+            ordersSort = key
+            if p._scroll and p._scroll.SetVerticalScroll then p._scroll:SetVerticalScroll(0) end
+            UI.Refresh()
+        end)
+        button:SetPoint("LEFT", previous, "RIGHT", 6, 0)
+        UI.AttachTooltip(button, {
+            title = entry[2],
+            lines = { "Sorts by saved total per order row, not unit price.",
+                "Unknown totals last; saved values may be stale and can be bids." },
+        })
+        p._orderSortBtns[key] = button
+        previous = button
+    end
+    local staleLabel = sortBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    staleLabel:SetPoint("LEFT", previous, "RIGHT", 12, 0)
+    staleLabel:SetText("SAVED / MAY BE STALE")
+    staleLabel:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+
     local sf = CreateFrame("ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
-    sf:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -8)
+    sf:SetPoint("TOPLEFT", sortBar, "BOTTOMLEFT", 0, -8)
     sf:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -28, 8)
     local content = CreateFrame("Frame", nil, sf)
     content:SetSize(780, 1)
@@ -256,6 +313,17 @@ local function buildOrdersTab(parent)
     p._scroll = sf
     p._content = content
     p._rows = {}
+
+    local emptyLbl = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    emptyLbl:SetPoint("TOPLEFT", sf, "TOPLEFT", 12, -16)
+    emptyLbl:SetPoint("RIGHT", sf, "RIGHT", -12, 0)
+    emptyLbl:SetJustifyH("LEFT")
+    emptyLbl:SetWordWrap(true)
+    emptyLbl:SetFont(STANDARD_TEXT_FONT, 10, "")
+    emptyLbl:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    emptyLbl:SetText("No saved active orders.\nAt an auctioneer, click QUERY ORDERS to refresh this character's listings.")
+    emptyLbl:Hide()
+    p._ordersEmpty = emptyLbl
 
     return p
 end
@@ -997,18 +1065,38 @@ end
 
 
 local function refreshOrders(p)
-    local orders = AM.Ledger.GetAllOwnedOrders()
+    local source = AM.Ledger.GetAllOwnedOrders()
+    local ranked = {}
+    for i, order in ipairs(source) do ranked[i] = { order = order, index = i, value = orderValue(order) } end
+    if ordersSort ~= "DEFAULT" then
+        table.sort(ranked, function(a, b)
+            if a.value == nil then
+                if b.value ~= nil then return false end
+                return a.index < b.index
+            end
+            if b.value == nil then return true end
+            if a.value == b.value then return a.index < b.index end
+            if ordersSort == "LOW" then return a.value < b.value end
+            return a.value > b.value
+        end)
+    end
+    for key, button in pairs(p._orderSortBtns) do button:SetActive(key == ordersSort) end
+    p._ordersEmpty:SetShown(#ranked == 0)
     local curChar = AM.Ledger.GetCharKey()
     local ahOpen = AM.Scanner.GetStatus().ahOpen
-    local totalVal = 0
-    for _, o in ipairs(orders) do totalVal = totalVal + (o.totalPrice or 0) end
-    p._summary:SetText(string.format("ACTIVE AUCTION ORDERS: %d   ·   LISTED VALUE: %s", #orders, AM.Core.FormatGold(totalVal)))
+    local totalVal, unknown = 0, 0
+    for _, row in ipairs(ranked) do
+        if row.value then totalVal = totalVal + row.value else unknown = unknown + 1 end
+    end
+    p._summary:SetText(string.format("SAVED ORDERS: %d   ·   VALUES*: %s%s", #ranked, AM.Core.FormatGold(totalVal),
+        unknown > 0 and (" + " .. unknown .. " unknown") or ""))
 
     local rowW = math.max(660, (p._scroll and p._scroll:GetWidth() or 780) - 6)
     p._content:SetWidth(rowW)
 
     for _, r in ipairs(p._rows) do r:Hide() end
-    for i, o in ipairs(orders) do
+    for i, rankedOrder in ipairs(ranked) do
+        local o = rankedOrder.order
         local r = p._rows[i]
         if not r then
             r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
@@ -1022,6 +1110,8 @@ local function refreshOrders(p)
             r._price = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r._price:SetPoint("RIGHT", -200, 0)
             r._price:SetFont(STANDARD_TEXT_FONT, 10, "")
+            r._name:SetPoint("RIGHT", r._price, "LEFT", -8, 0)
+            r._name:SetJustifyH("LEFT")
             r._status = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r._status:SetPoint("RIGHT", -84, 0)
             r._status:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
@@ -1034,12 +1124,23 @@ local function refreshOrders(p)
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:AddLine(tostring(ord.name or "Order") .. " x" .. tostring(ord.qty or 1), 0.22, 0.74, 0.97)
                 GameTooltip:AddDoubleLine("Posted By:", tostring(ord.char or "?"), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
-                GameTooltip:AddDoubleLine("Your Unit Price:", AM.Core.FormatGold(ord.unitPrice), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
-                if self._mktMin and self._mktMin < (ord.unitPrice or 0) then
-                    GameTooltip:AddDoubleLine("Cheapest Rival:", AM.Core.FormatGold(self._mktMin), 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
-                    GameTooltip:AddLine("UNDERCUT: Another seller listed cheaper than you.", 0.96, 0.36, 0.36, true)
+                local unit = type(ord.unitPrice) == "number" and ord.unitPrice > 0 and ord.unitPrice < math.huge and ord.unitPrice or nil
+                local total = orderValue(ord)
+                GameTooltip:AddDoubleLine("Saved " .. orderPriceKind(ord) .. " / unit:", unit and AM.Core.FormatGold(unit) or "Unknown", 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+                GameTooltip:AddDoubleLine("Saved total for row:", total and AM.Core.FormatGold(total) or "Unknown", 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+                GameTooltip:AddLine("Saved snapshot; may be stale. Not guaranteed proceeds.", 0.58, 0.64, 0.72, true)
+                if type(ord.t) == "number" and ord.t > 0 then
+                    GameTooltip:AddDoubleLine("Captured:", date("%Y-%m-%d %H:%M", ord.t), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+                else
+                    GameTooltip:AddLine("Capture time unknown.", 0.58, 0.64, 0.72)
+                end
+                if ord.priceKind ~= "buyout" or not unit then
+                    GameTooltip:AddLine("Buyout comparison unavailable for this saved price.", 0.58, 0.64, 0.72, true)
+                elseif self._mktMin and self._mktMin < unit then
+                    GameTooltip:AddDoubleLine("Known Market Minimum:", AM.Core.FormatGold(self._mktMin), 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
+                    GameTooltip:AddLine("UNDERCUT: A lower price was recorded; it may be stale.", 0.96, 0.36, 0.36, true)
                 elseif self._mktMin then
-                    GameTooltip:AddLine("TOP: You hold the cheapest buyout on the AH right now!", 0.20, 0.83, 0.60, true)
+                    GameTooltip:AddLine("TOP: No lower known price; market data may be stale.", 0.20, 0.83, 0.60, true)
                 else
                     GameTooltip:AddLine("UNSCANNED: Run SCAN AH or FULL AH to check if you are still cheapest.", 0.58, 0.64, 0.72, true)
                 end
@@ -1054,12 +1155,19 @@ local function refreshOrders(p)
         r:SetPoint("TOPLEFT", 0, -(i - 1) * 32)
         r._ico:SetTexture(o.icon)
         r._name:SetText(string.format("[%s]  %s  |cff64748bx%d|r", o.char or "?", o.name or "?", o.qty or 1))
-        r._price:SetText("Yours: " .. AM.Core.FormatGold(o.unitPrice))
+        local totalLabel = o.priceKind == "buyout" and "Buyout total: "
+            or (o.priceKind == "bid" and "Bid total: " or "Saved total?: ")
+        r._price:SetText(totalLabel .. (rankedOrder.value and AM.Core.FormatGold(rankedOrder.value) or "?"))
 
         local mktMin = AM.Core.GetBestKnownPrice(o.itemID)
+        local unit = type(o.unitPrice) == "number" and o.unitPrice > 0 and o.unitPrice < math.huge and o.unitPrice or nil
+        if not unit or o.priceKind ~= "buyout" then mktMin = nil end
         r._orderData = o
         r._mktMin = mktMin
-        if mktMin and mktMin < o.unitPrice then
+        if not unit or o.priceKind ~= "buyout" then
+            r._status:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._status:SetText("PRICE ?")
+        elseif mktMin and mktMin < unit then
             r._status:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
             r._status:SetText("UNDERCUT (" .. AM.Core.FormatGold(mktMin, true) .. ")")
         elseif mktMin then
@@ -1075,7 +1183,7 @@ local function refreshOrders(p)
         r._cancel:SetShown(canCancel and true or false)
         r:Show()
     end
-    p._content:SetHeight(math.max(1, #orders * 32))
+    p._content:SetHeight(math.max(1, #ranked * 32))
 end
 
 

@@ -47,14 +47,15 @@ local PROTECTED_TOOLS = {
     [4471]  = true, -- Flint and Tinder
 }
 
-local function isProtectedUtilityItem(itemID)
+local function isProtectedUtilityItem(itemID, classID, subClassID)
     if not itemID then return true end
     if PROTECTED_TOOLS[itemID] then return true end
-    local classID, subClassID
-    if C_Item and C_Item.GetItemInfoInstant then
-        _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
-    elseif GetItemInfoInstant then
-        _, _, _, _, _, classID, subClassID = GetItemInfoInstant(itemID)
+    if classID == nil or subClassID == nil then
+        if C_Item and C_Item.GetItemInfoInstant then
+            _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
+        elseif GetItemInfoInstant then
+            _, _, _, _, _, classID, subClassID = GetItemInfoInstant(itemID)
+        end
     end
     -- Skip Food & Drink (0,5), Bandages (0,7), Fishing Poles (2,20), Quest items (12), Keys (13)
     if classID == 0 and (subClassID == 5 or subClassID == 7) then return true end
@@ -352,12 +353,20 @@ Logistics.IsOwnProfMat = isOwnProfMat
 -- =========================================================================
 -- 3. BANK-ALT MAIL LOOT QUEUE (Non-Soulbound AH-Worthy Items)
 -- =========================================================================
--- Returns (list, skippedProfCount, profNames). Extra returns are optional for callers.
+local function mailItemClass(itemID)
+    local classID, subClassID = getItemClassInfo(itemID)
+    if type(classID) ~= "number" or type(subClassID) ~= "number"
+        or classID < 0 or subClassID < 0 or classID >= math.huge or subClassID >= math.huge
+        or classID ~= math.floor(classID) or subClassID ~= math.floor(subClassID) then return nil end
+    return classID, subClassID
+end
+
+-- Returns (list, skippedProfCount, profNames, skippedUnknownCount).
 function Logistics.GetMailLootItems()
     local list = {}
     local activeProfs, profNames = getOwnProductionProfessions()
-    local skippedProf = 0
-    if not C_Container or not C_Container.GetContainerNumSlots then return list, skippedProf, profNames end
+    local skippedProf, skippedUnknown = 0, 0
+    if not C_Container or not C_Container.GetContainerNumSlots then return list, skippedProf, profNames, skippedUnknown end
 
     local maxBag = (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or (NUM_BAG_SLOTS or 4)
     local ignored = (AM.settings and AM.settings.ignoredSell) or {}
@@ -367,32 +376,37 @@ function Logistics.GetMailLootItems()
         local slots = C_Container.GetContainerNumSlots(bag) or 0
         for slot = 1, slots do
             local itemID = C_Container.GetContainerItemID(bag, slot)
-            if itemID and (not ignored[itemID]) and (not isProtectedUtilityItem(itemID)) then
+            if itemID and (not ignored[itemID]) then
                 local cinfo = C_Container.GetContainerItemInfo(bag, slot)
                 if not (cinfo and cinfo.isLocked) and not isBagSlotBound(bag, slot, cinfo) then
-                    local name, _, quality, _, _, _, _, _, _, _, sellPrice = AM.Core.GetItemInfo(itemID)
-                    sellPrice = sellPrice or 0
-                    quality = quality or 1
-                    if quality >= 1 then
-                        local ahMin = AM.Core.GetBestKnownPrice(itemID)
-                        local isVendorFloor = false
-                        if ahMin and ahMin > 0 and sellPrice > 0 then
-                            local estDep = math.floor(sellPrice * 0.15)
-                            if (math.floor(ahMin * 0.95) - estDep) <= sellPrice then
-                                isVendorFloor = true
+                    local classID, subClassID = mailItemClass(itemID)
+                    if classID == nil then
+                        skippedUnknown = skippedUnknown + 1
+                    elseif not (classID == 0 and subClassID == 1) and not isProtectedUtilityItem(itemID, classID, subClassID) then
+                        local name, _, quality, _, _, _, _, _, _, _, sellPrice = AM.Core.GetItemInfo(itemID)
+                        sellPrice = sellPrice or 0
+                        quality = quality or 1
+                        if quality >= 1 then
+                            local ahMin = AM.Core.GetBestKnownPrice(itemID)
+                            local isVendorFloor = false
+                            if ahMin and ahMin > 0 and sellPrice > 0 then
+                                local estDep = math.floor(sellPrice * 0.15)
+                                if (math.floor(ahMin * 0.95) - estDep) <= sellPrice then
+                                    isVendorFloor = true
+                                end
                             end
-                        end
-                        if not isVendorFloor then
-                            if keepProf and isOwnProfMat(itemID, activeProfs) then
-                                skippedProf = skippedProf + 1
-                            else
-                                table.insert(list, {
-                                    bag = bag,
-                                    slot = slot,
-                                    id = itemID,
-                                    name = name or ("Item #" .. itemID),
-                                    qty = (cinfo and cinfo.stackCount) or 1,
-                                })
+                            if not isVendorFloor then
+                                if keepProf and isOwnProfMat(itemID, activeProfs) then
+                                    skippedProf = skippedProf + 1
+                                else
+                                    table.insert(list, {
+                                        bag = bag,
+                                        slot = slot,
+                                        id = itemID,
+                                        name = name or ("Item #" .. itemID),
+                                        qty = (cinfo and cinfo.stackCount) or 1,
+                                    })
+                                end
                             end
                         end
                     end
@@ -400,7 +414,7 @@ function Logistics.GetMailLootItems()
             end
         end
     end
-    return list, skippedProf, profNames
+    return list, skippedProf, profNames, skippedUnknown
 end
 
 -- =========================================================================
@@ -767,8 +781,8 @@ local function updateMailBar()
     else
         mailBar._altLbl:SetText("Bank Alt: |cfff59e0b(not set)|r")
     end
-    local items, skipped, profNames = Logistics.GetMailLootItems()
-    mailBar._loadBtn._label:SetText(string.format("Load AH Loot (%d)", #items))
+    local items, skipped, profNames, unknown = Logistics.GetMailLootItems()
+    mailBar._loadBtn._label:SetText(string.format("Load AH Loot (%d)%s", #items, unknown > 0 and "*" or ""))
 
     local hasProfs = type(profNames) == "table" and #profNames > 0
     layoutMailBar(hasProfs)
@@ -792,11 +806,15 @@ local function mailTooltip_OnLeave()
 end
 
 local function mailLoadBtn_OnEnter(self)
-    local items, skipped, profNames = Logistics.GetMailLootItems()
+    local items, skipped, profNames, unknown = Logistics.GetMailLootItems()
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:AddLine("Load AH Loot for Bank Alt", 0.22, 0.74, 0.97)
     GameTooltip:AddLine("Attaches up to 12 non-soulbound AH-worthy items.", 0.85, 0.90, 0.95)
     GameTooltip:AddLine("Skips SELL-ignored keepers and confirmed Vendor Floor items.", 0.58, 0.64, 0.72)
+    GameTooltip:AddLine("Potions are always kept in your bags.", 0.58, 0.64, 0.72)
+    if unknown > 0 then
+        GameTooltip:AddLine(string.format("* %d stack(s) skipped: item classification unavailable. Try again after item data loads.", unknown), 0.96, 0.62, 0.04, true)
+    end
     if type(profNames) == "table" and #profNames > 0 then
         local profStr = table.concat(profNames, ", ")
         if isKeepOwnProfMatsOn() then
@@ -927,7 +945,10 @@ local function ensureMailBar()
                 local sub = SendMailSubjectEditBox:GetText() or ""
                 if sub == "" then SendMailSubjectEditBox:SetText("AM Loot") end
             end
-            local items = Logistics.GetMailLootItems()
+            local items, _, _, unknown = Logistics.GetMailLootItems()
+            if unknown > 0 then
+                print(string.format("|cff38bdf8[Azeroth Meteorology]|r Skipped %d stack(s): item classification unavailable. Try again after item data loads.", unknown))
+            end
             if #items == 0 then
                 print("|cff38bdf8[Azeroth Meteorology]|r No AH-worthy items to attach.")
                 return
@@ -942,12 +963,23 @@ local function ensureMailBar()
             end
             local beforeFree = freeSlots
             local attempted = 0
+            local skippedChanged = 0
             for _, it in ipairs(items) do
                 if attempted >= freeSlots then break end
                 if C_Container and C_Container.UseContainerItem then
-                    pcall(C_Container.UseContainerItem, it.bag, it.slot)
-                    attempted = attempted + 1
+                    local currentID = C_Container.GetContainerItemID(it.bag, it.slot)
+                    local classID, subClassID = mailItemClass(currentID)
+                    if currentID == it.id and classID ~= nil
+                        and not (classID == 0 and subClassID == 1) then
+                        pcall(C_Container.UseContainerItem, it.bag, it.slot)
+                        attempted = attempted + 1
+                    else
+                        skippedChanged = skippedChanged + 1
+                    end
                 end
+            end
+            if skippedChanged > 0 then
+                print(string.format("|cff38bdf8[Azeroth Meteorology]|r Skipped %d changed or unclassified stack(s); try again.", skippedChanged))
             end
             C_Timer.After(0.25, function()
                 local afterFree = 0
@@ -1062,6 +1094,93 @@ end
 
 local bankFloodBtn = nil
 local bankWorthBtn = nil
+local bankFillBtn = nil
+
+local function fillBankReady()
+    return isBreakerOn("showBankButtons") and BankFrame and BankFrame:IsShown()
+        and not (InCombatLockdown and InCombatLockdown())
+        and Enum and Enum.BankType and Enum.BankType.Character ~= nil
+        and C_Bank and C_Bank.CanViewBank and C_Bank.CanViewBank(Enum.BankType.Character)
+        and BankFrame.GetActiveBankType
+        and BankFrame:GetActiveBankType() == Enum.BankType.Character
+end
+
+local function fillEligible(bag, slot)
+    local info = C_Container.GetContainerItemInfo(bag, slot)
+    if not info or not info.itemID then
+        return nil, C_Container.GetContainerItemID(bag, slot) ~= nil
+    end
+    local id = info.itemID
+    if info.isLocked == nil or info.stackCount == nil or info.hyperlink == nil then return nil, true end
+    if info.isLocked or (AM.settings and AM.settings.ignoredSell and AM.settings.ignoredSell[id])
+        or isProtectedUtilityItem(id) then return nil end
+    local getInstant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
+    if not getInstant or not AM.Core or not AM.Core.GetItemInfo then return nil, true end
+    local _, _, _, _, _, classID, subClassID = getInstant(id)
+    local _, _, quality = AM.Core.GetItemInfo(id)
+    if classID == nil or subClassID == nil or quality == nil or info.isBound == nil then return nil, true end
+    if quality < 1 or isBagSlotBound(bag, slot, info) then return nil end
+    return { bag = bag, slot = slot, id = id, link = info.hyperlink, qty = info.stackCount }
+end
+
+local function fillBags()
+    local prefix = "|cff38bdf8[Azeroth Meteorology]|r "
+    if not fillBankReady() then
+        print(prefix .. "Open the character bank outside combat to fill bags.")
+        return
+    end
+    if CursorHasItem and CursorHasItem() then
+        print(prefix .. "Clear the cursor before filling bags.")
+        return
+    end
+    if not C_Bank.FetchPurchasedBankTabIDs or not C_Container
+        or not C_Container.GetContainerNumSlots or not C_Container.GetContainerItemInfo or not C_Container.GetContainerItemID
+        or not C_Container.UseContainerItem or not Enum.BagIndex
+        or not Enum.BagIndex.CharacterBankTab_1 or not Enum.BagIndex.CharacterBankTab_9 then
+        print(prefix .. "Fill Bags is unavailable: required bank APIs are missing.")
+        return
+    end
+    local tabs = C_Bank.FetchPurchasedBankTabIDs(Enum.BankType.Character)
+    if type(tabs) ~= "table" then
+        print(prefix .. "Fill Bags could not read character bank tabs.")
+        return
+    end
+    local items, unknown, seen = {}, 0, {}
+    for _, bag in ipairs(tabs) do
+        if type(bag) ~= "number" or bag < Enum.BagIndex.CharacterBankTab_1
+            or bag > Enum.BagIndex.CharacterBankTab_9 or seen[bag] then
+            print(prefix .. "Fill Bags stopped: unexpected character bank tab ID.")
+            return
+        end
+        seen[bag] = true
+        for slot = 1, C_Container.GetContainerNumSlots(bag) do
+            local item, missing = fillEligible(bag, slot)
+            if item then items[#items + 1] = item end
+            if missing then unknown = unknown + 1 end
+        end
+    end
+    local attempted, changed = 0, 0
+    for _, item in ipairs(items) do
+        if not fillBankReady() or (CursorHasItem and CursorHasItem()) then
+            print(prefix .. "Fill Bags stopped: bank, combat, or cursor state changed.")
+            return
+        end
+        local current = fillEligible(item.bag, item.slot)
+        if current and current.id == item.id and current.link == item.link and current.qty == item.qty then
+            local ok, err = pcall(C_Container.UseContainerItem, item.bag, item.slot)
+            if not ok then
+                print(prefix .. "Fill Bags stopped after " .. attempted .. " request(s): " .. tostring(err))
+                return
+            end
+            attempted = attempted + 1
+        else
+            changed = changed + 1
+        end
+    end
+    print(prefix .. "Fill Bags requested " .. attempted .. " stack transfer(s); results depend on bag space and the client."
+        .. (unknown > 0 and (" Skipped " .. unknown .. " stack(s) with incomplete item data.") or "")
+        .. (changed > 0 and (" Skipped " .. changed .. " changed stack(s).") or ""))
+end
 
 local function updateBankWorthBtn()
     if not bankWorthBtn then return end
@@ -1106,6 +1225,7 @@ local function ensureBankFloodBtn()
     if not isBreakerOn("showBankButtons") then
         if bankFloodBtn then bankFloodBtn:Hide() end
         if bankWorthBtn then bankWorthBtn:Hide() end
+        if bankFillBtn then bankFillBtn:Hide() end
         return
     end
     if not bankFloodBtn then
@@ -1259,8 +1379,41 @@ local function ensureBankFloodBtn()
         end)
         bankWorthBtn = w
     end
+    if not bankFillBtn then
+        local f = CreateFrame("Button", "AMBankFillBtn", BankFrame, "BackdropTemplate")
+        f:SetSize(84, 22)
+        f:SetPoint("RIGHT", bankWorthBtn, "LEFT", -6, 0)
+        f:SetFrameLevel(BankFrame:GetFrameLevel() + 25)
+        f:SetClampedToScreen(true)
+        styleBox(f, COLORS.bg, COLORS.border)
+        local label = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        label:SetPoint("CENTER", 0, 0)
+        label:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+        label:SetText("Fill Bags")
+        label:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+        f:SetMovable(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", function(self)
+            if IsShiftKeyDown() then self._dragging = true; self:StartMoving() end
+        end)
+        f:SetScript("OnDragStop", function(self)
+            if self._dragging then self._dragging = false; self:StopMovingOrSizing() end
+        end)
+        f:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+            GameTooltip:AddLine("Fill Bags", 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("Request eligible character-bank items, regardless of market price.", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("Keepers, utility, bound, poor and locked items stay in the bank.", 0.58, 0.64, 0.72, true)
+            GameTooltip:AddLine("Bag space and client restrictions determine what moves. Shift-drag to reposition.", 0.58, 0.64, 0.72, true)
+            GameTooltip:Show()
+        end)
+        f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f:SetScript("OnClick", fillBags)
+        bankFillBtn = f
+    end
     bankFloodBtn:Show()
     bankWorthBtn:Show()
+    bankFillBtn:Show()
     updateBankFloodBtn()
     updateBankWorthBtn()
 end
@@ -1680,6 +1833,7 @@ function Logistics.ApplyBreakers()
     else
         if bankFloodBtn then bankFloodBtn:Hide() end
         if bankWorthBtn then bankWorthBtn:Hide() end
+        if bankFillBtn then bankFillBtn:Hide() end
     end
 
     -- Mail bar visibility + Prof: KEEP/SEND label & Load AH Loot count (keepOwnProfMats)

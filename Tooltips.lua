@@ -583,6 +583,54 @@ function Tooltips.Init()
             tooltip._amNodeShown = nil
         end)
     end
+
+    -- Live Shift-refresh for unit & world-object tooltips (WoW only auto-refreshes item tooltips on Shift)
+    local modFrame = CreateFrame("Frame")
+    pcall(modFrame.RegisterEvent, modFrame, "MODIFIER_STATE_CHANGED")
+    modFrame:SetScript("OnEvent", function(_, _, key)
+        if key ~= "LSHIFT" and key ~= "RSHIFT" then return end
+        if not AM.settings or not AM.settings.showTooltips or AM.settings.shiftOnlyTooltips ~= true then return end
+        if InCombatLockdown and InCombatLockdown() then return end
+        if not GameTooltip or not GameTooltip:IsShown() then return end
+        if GameTooltip.IsForbidden and GameTooltip:IsForbidden() then return end
+
+        local now = GetTime and GetTime() or 0
+        if GameTooltip._amShiftRefreshT == now then return end
+
+        local unit = nil
+        if GameTooltip.GetUnit then
+            local okU, _, u = pcall(GameTooltip.GetUnit, GameTooltip)
+            if okU and (not isSecret(u)) and type(u) == "string" and u ~= "" then unit = u end
+        end
+        if unit then
+            local exists = (not UnitExists) or select(2, pcall(UnitExists, unit))
+            if exists then
+                GameTooltip._amShiftRefreshT = now
+                if GameTooltip.SetUnit then
+                    pcall(GameTooltip.SetUnit, GameTooltip, unit)
+                elseif GameTooltip.RefreshData then
+                    pcall(GameTooltip.RefreshData, GameTooltip)
+                end
+            end
+            return
+        end
+
+        -- World object (ore/herb/fishing pool): skip item tooltips since WoW refreshes those natively
+        if GameTooltip.GetItem then
+            local okI, itemName = pcall(GameTooltip.GetItem, GameTooltip)
+            if okI and itemName then return end
+        end
+        GameTooltip._amShiftRefreshT = now
+        if IsShiftKeyDown and IsShiftKeyDown() then
+            GameTooltip._amNodeShown = nil
+            appendNodeLines(GameTooltip)
+        elseif GameTooltip._amNodeShown then
+            GameTooltip._amNodeShown = nil
+            if GameTooltip.RefreshData then
+                pcall(GameTooltip.RefreshData, GameTooltip)
+            end
+        end
+    end)
 end
 
 AM.Subscribe(function(event)

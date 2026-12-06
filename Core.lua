@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.9.1"
+AM.VERSION = "2.10.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -272,8 +272,8 @@ function Core.InitDB()
     if type(s.nodeMapMode) ~= "string" then s.nodeMapMode = "ALL" end
     if s.showMinimap == nil then s.showMinimap = true end
     if type(s.minimapAngle) ~= "number" then s.minimapAngle = 115 end
-    -- Breaker Panel module switches (features that had no toggle before). All default ON so
-    -- existing users keep every feature until they flip a breaker OFF. Pre-existing toggles are
+    -- Breaker Panel module switches: existing features default ON; opt-in features default OFF.
+    -- Pre-existing toggles are
     -- reused directly: showMinimap, showTooltips, showBagValues, keepOwnProfMats, autoScanOnAH, db.showFarmHeat.
     if s.showAHDock == nil then s.showAHDock = true end
     if s.showBagPill == nil then s.showBagPill = true end
@@ -288,6 +288,7 @@ function Core.InitDB()
     if s.sharedWatchlist == nil then s.sharedWatchlist = true end
     if s.shiftOnlyTooltips == nil then s.shiftOnlyTooltips = false end
     if s.loginBanner == nil then s.loginBanner = false end
+    if s.chartPointDelete == nil then s.chartPointDelete = false end
     if type(s.window) ~= "table" then
         s.window = { point = "CENTER", x = 0, y = 0, w = 860, h = 540 }
     end
@@ -513,6 +514,81 @@ function Core.RemoveHistoryPoint(region, itemID, sample, timestamp, price)
         end
     end
     return false
+end
+
+function Core.RestoreExcludedHistory(region)
+    if not region or region ~= AM.region then return nil end
+    local excluded = region.excludedHistory
+    if type(excluded) ~= "table" then return 0, 0, 0 end
+    if type(region.history) ~= "table" then return nil end
+    local restored, duplicates, skipped = 0, 0, 0
+    for itemID, samples in pairs(excluded) do
+        local hist = region.history[itemID]
+        local validHistory = type(itemID) == "number" and itemID > 0 and (hist == nil or type(hist) == "table")
+        if validHistory and hist then
+            for i = 1, #hist do
+                if type(hist[i]) ~= "table" or type(hist[i].t) ~= "number" or hist[i].t ~= hist[i].t then
+                    validHistory = false
+                    break
+                end
+            end
+        end
+        local validList = type(samples) == "table"
+        if validList then
+            for key in pairs(samples) do
+                if type(key) ~= "number" or key < 1 or key > #samples or key ~= math.floor(key) then
+                    validList = false
+                    break
+                end
+            end
+        end
+        if not validList or not validHistory then
+            skipped = skipped + 1
+        else
+            local remaining = {}
+            local itemRestored = 0
+            for i = 1, #samples do
+                local sample = samples[i]
+                if type(sample) ~= "table" or type(sample.t) ~= "number" or sample.t ~= sample.t
+                    or type(sample.min) ~= "number" or sample.min ~= sample.min or sample.min <= 0 then
+                    table.insert(remaining, sample)
+                    skipped = skipped + 1
+                else
+                    if not hist then hist = {}; region.history[itemID] = hist end
+                    local exists = false
+                    for j = 1, #hist do
+                        local current = hist[j]
+                        if current and current.t == sample.t and current.min == sample.min then
+                            exists = true
+                            break
+                        end
+                    end
+                    if exists then
+                        local archive = region.restoredHistoryDuplicates
+                        if archive == nil then archive = {}; region.restoredHistoryDuplicates = archive end
+                        if type(archive) ~= "table" or (archive[itemID] ~= nil and type(archive[itemID]) ~= "table") then
+                            table.insert(remaining, sample)
+                            skipped = skipped + 1
+                        else
+                            if not archive[itemID] then archive[itemID] = {} end
+                            table.insert(archive[itemID], sample)
+                            duplicates = duplicates + 1
+                        end
+                    else
+                        table.insert(hist, sample)
+                        restored = restored + 1
+                        itemRestored = itemRestored + 1
+                    end
+                end
+            end
+            if itemRestored > 0 then
+                table.sort(hist, function(a, b) return (a.t or 0) < (b.t or 0) end)
+            end
+            excluded[itemID] = #remaining > 0 and remaining or nil
+        end
+    end
+    if restored + duplicates > 0 then AM.Notify("HISTORY_UPDATED") end
+    return restored, duplicates, skipped
 end
 
 function Core.SeedHistoryFromRealmStats(itemID)
@@ -1073,6 +1149,8 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         if AM.Scanner and AM.Scanner.StartScan then
             AM.Scanner.StartScan(true)
         end
+    elseif cmd == "suffixprobe" then
+        if AM.SuffixProbe then AM.SuffixProbe.Command(rest) end
     elseif cmd == "tooltips" or cmd == "tips" then
         AM.settings.showTooltips = not AM.settings.showTooltips
         print("|cff38bdf8[Azeroth Meteorology]|r Item tooltips " .. (AM.settings.showTooltips and "ENABLED" or "DISABLED"))
@@ -1227,6 +1305,7 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         print("  /am target <link/ID> <price|clear> — set shopping deal alert (e.g. 1s 20c, 8g)")
         print("  /am remove <itemID or link> — stop tracking")
         print("  /am scan — scan tracked items (at Auction House)")
+        print("  /am suffixprobe on [itemID] | off | report | reset — temporary session diagnostics")
     else
         -- Convenience: if user typed /am [ItemLink] or /am 210796 directly
         local maybeID = Core.ParseItemID(msg)

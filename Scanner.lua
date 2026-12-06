@@ -473,6 +473,13 @@ local fullFrame = CreateFrame("Frame")
 local fullCtx = nil
 local fullReqTimer = nil
 
+local function probeCall(method, ...)
+    local probe = AM.SuffixProbe
+    if not probe or not probe.IsEnabled() then return end
+    local ok = pcall(probe[method], ...)
+    if not ok then probe.Failed() end
+end
+
 local function cancelFullReqTimer()
     if fullReqTimer then
         fullReqTimer:Cancel()
@@ -481,6 +488,7 @@ local function cancelFullReqTimer()
 end
 
 local function abortFullScan(msg)
+    probeCall("FullFinished", "aborted")
     cancelFullReqTimer()
     fullFrame:SetScript("OnUpdate", nil)
     fullCtx = nil
@@ -525,6 +533,7 @@ local function beginReplicateProcessing()
         while ctx.idx < ctx.total do
             local repName, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _, itemId =
                 C_AuctionHouse.GetReplicateItemInfo(ctx.idx)
+            probeCall("ObserveFull", ctx.idx, ctx.total, itemId, buyoutPrice, minBid)
             ctx.idx = ctx.idx + 1
 
             if itemId and itemId > 0 then
@@ -712,6 +721,7 @@ local function beginReplicateProcessing()
         end
 
         local elapsed = (debugprofilestop() - ctx.startedAt) / 1000.0
+        probeCall("FullFinished", "complete")
         fullCtx = nil
         state.fullScanning = false
         setStatus(string.format("FULL AH: %s items (%.1fs)", AM.Core.FormatQty(ctx.distinct), elapsed))
@@ -963,6 +973,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         end
 
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+        probeCall("ObserveItem", arg1)
         local itemKey = arg1
         local itemID = itemKey and itemKey.itemID
         local found = false
@@ -978,6 +989,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         end
 
     elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then
+        probeCall("ObserveBrowse")
         if state.scanning and state.awaitingBrowseFor then
             processBrowseFallback(state.awaitingBrowseFor)
             advanceQueue()

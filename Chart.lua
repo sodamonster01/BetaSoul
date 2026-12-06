@@ -107,6 +107,7 @@ function Chart.Create(parent)
     f._isIndex = false
     f._cashflow = nil
     f._networth = nil
+    f._liquidity = nil
 
     local function clearAll()
         gridPool:ReleaseAll()
@@ -124,6 +125,7 @@ function Chart.Create(parent)
     function f:SetData(analysis, isIndex)
         f._cashflow = nil
         f._networth = nil
+        f._liquidity = nil
         f._analysis = analysis
         f._isIndex = isIndex and true or false
         f:Redraw()
@@ -136,6 +138,7 @@ function Chart.Create(parent)
     function f:SetCashflow(buckets)
         f._analysis = nil
         f._networth = nil
+        f._liquidity = nil
         f._cashflow = buckets
         f:Redraw()
     end
@@ -143,8 +146,18 @@ function Chart.Create(parent)
     function f:SetNetWorth(points, horizonLabel)
         f._analysis = nil
         f._cashflow = nil
+        f._liquidity = nil
         f._networth = points
         f._networthHorizon = horizonLabel
+        f:Redraw()
+    end
+
+    function f:SetLiquidity(points, horizonLabel)
+        f._analysis = nil
+        f._cashflow = nil
+        f._networth = nil
+        f._liquidity = points
+        f._liquidityHorizon = horizonLabel
         f:Redraw()
     end
 
@@ -153,6 +166,140 @@ function Chart.Create(parent)
         local w = f:GetWidth()
         local h = f:GetHeight()
         if not w or w < 120 or not h or h < 80 then return end
+
+        if f._liquidity then
+            local raw = f._liquidity
+            local pts = {}
+            for i = 1, #raw do
+                local pt = raw[i]
+                if pt then
+                    local wv = math.max(0, pt.wallet or 0)
+                    local av = math.max(0, pt.assets or 0)
+                    local ov = math.max(0, pt.orders or 0)
+                    if wv + av + ov > 0 then
+                        pts[#pts + 1] = { t = pt.t, wallet = wv, assets = av, orders = ov, total = wv + av + ov }
+                    end
+                end
+            end
+            if #pts == 0 then
+                emptyText:SetText("RECORDING DAILY LIQUIDITY\nLiquid vs non-liquid ratio will plot here across days.")
+                emptyText:Show()
+                return
+            end
+            emptyText:Hide()
+            local plotX0 = PAD_LEFT
+            local plotX1 = w - 42
+            local plotW = math.max(10, plotX1 - plotX0)
+            local y0 = PAD_BOTTOM
+            local y1 = h - PAD_TOP
+            local plotH = math.max(20, y1 - y0)
+
+            for _, frac in ipairs({ 0, 0.5, 1 }) do
+                local gy = y0 + frac * plotH
+                local gl = gridPool:Acquire()
+                if frac == 0.5 then
+                    gl:SetColorTexture(0.26, 0.36, 0.48, 0.85)
+                else
+                    gl:SetColorTexture(0.14, 0.22, 0.30, 0.6)
+                end
+                gl:SetStartPoint("BOTTOMLEFT", f, plotX0, gy)
+                gl:SetEndPoint("BOTTOMLEFT", f, plotX1, gy)
+                local lbl = labelPool:Acquire()
+                lbl:ClearAllPoints()
+                lbl:SetPoint("LEFT", f, "BOTTOMLEFT", plotX1 + 5, gy)
+                lbl:SetTextColor(0.55, 0.65, 0.76, 1)
+                lbl:SetText(string.format("%.0f%%", frac * 100))
+            end
+
+            local n = #pts
+            local barW = math.max(4, math.min(18, (plotW / math.max(1, n)) * 0.56))
+            local prevX, prevY = nil, nil
+            local hoverPts = {}
+            for i = 1, n do
+                local pt = pts[i]
+                local x = (n == 1) and (plotX0 + plotW * 0.5) or (plotX0 + ((i - 1) / (n - 1)) * plotW)
+                local wFrac = pt.wallet / pt.total
+                local aFrac = pt.assets / pt.total
+                local oFrac = pt.orders / pt.total
+                local wH = wFrac * plotH
+                local aH = aFrac * plotH
+                local oH = oFrac * plotH
+
+                if wH >= 1 then
+                    local bw = texPool:Acquire()
+                    bw:ClearAllPoints()
+                    bw:SetColorTexture(0.22, 0.74, 0.97, 0.36)
+                    bw:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x - barW * 0.5, y0)
+                    bw:SetSize(barW, wH)
+                end
+                if aH >= 1 then
+                    local ba = texPool:Acquire()
+                    ba:ClearAllPoints()
+                    ba:SetColorTexture(0.96, 0.62, 0.04, 0.32)
+                    ba:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x - barW * 0.5, y0 + wH)
+                    ba:SetSize(barW, aH)
+                end
+                if oH >= 1 then
+                    local bo = texPool:Acquire()
+                    bo:ClearAllPoints()
+                    bo:SetColorTexture(0.70, 0.42, 0.86, 0.34)
+                    bo:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x - barW * 0.5, y0 + wH + aH)
+                    bo:SetSize(barW, oH)
+                end
+
+                local yLiq = y0 + wH
+                hoverPts[i] = {
+                    x = x,
+                    y = yLiq,
+                    kind = "LIQUIDITY",
+                    point = pt,
+                    wPct = wFrac * 100,
+                    aPct = aFrac * 100,
+                    oPct = oFrac * 100,
+                    nonLiqPct = (aFrac + oFrac) * 100,
+                    nonLiqVal = pt.assets + pt.orders,
+                }
+                local d = dotPool:Acquire()
+                d:ClearAllPoints()
+                d:SetColorTexture(0.22, 0.74, 0.97, 1)
+                d:SetSize(5, 5)
+                d:SetPoint("CENTER", f, "BOTTOMLEFT", x, yLiq)
+                if prevX then
+                    local seg = linePool:Acquire()
+                    seg:SetThickness(2)
+                    seg:SetColorTexture(0.22, 0.74, 0.97, 0.95)
+                    seg:SetStartPoint("BOTTOMLEFT", f, prevX, prevY)
+                    seg:SetEndPoint("BOTTOMLEFT", f, x, yLiq)
+                end
+                prevX, prevY = x, yLiq
+            end
+            f._points = hoverPts
+
+            local xIds = (n == 1) and { 1 } or ((n == 2) and { 1, 2 } or { 1, math.floor((n + 1) / 2), n })
+            local seenDates = {}
+            for _, idx in ipairs(xIds) do
+                local hp = hoverPts[idx]
+                local dTxt = AM.Core.FormatDateAxis(hp.point.t)
+                if dTxt ~= "" and not seenDates[dTxt] then
+                    seenDates[dTxt] = true
+                    local xl = labelPool:Acquire()
+                    xl:ClearAllPoints()
+                    xl:SetPoint("TOP", f, "BOTTOMLEFT", hp.x, PAD_BOTTOM - 5)
+                    xl:SetTextColor(0.50, 0.60, 0.70, 1)
+                    xl:SetText(dTxt)
+                end
+            end
+
+            local latest = hoverPts[n]
+            local hLbl = f._liquidityHorizon and (" " .. f._liquidityHorizon) or ""
+            local leg = labelPool:Acquire()
+            leg:ClearAllPoints()
+            leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
+            leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
+            leg:SetText(string.format("|cff38bdf8— Liquid %.0f%%|r   |cfff59e0bBags/Bank|r   |cffb36bdbAH|r%s",
+                latest and latest.wPct or 0, hLbl ~= "" and ("   |cff64748b(" .. hLbl:sub(2) .. ")|r") or ""))
+            return
+        end
 
         if f._networth then
             local pts = f._networth
@@ -654,7 +801,17 @@ function Chart.Create(parent)
         crossDot:Show()
 
         local lines
-        if best.kind == "NETWORTH" then
+        if best.kind == "LIQUIDITY" then
+            local pt = best.point
+            lines = {
+                "|cfff59e0b" .. AM.Core.FormatDateAxis(pt.t) .. "|r",
+                string.format("Liquid (Wallet): |cff38bdf8%.1f%%|r (%s)", best.wPct, AM.Core.FormatGold(pt.wallet, true)),
+                string.format("Non-Liquid:      |cfff59e0b%.1f%%|r (%s)", best.nonLiqPct, AM.Core.FormatGold(best.nonLiqVal, true)),
+                string.format("  Bags & Bank:   %.1f%% (%s)", best.aPct, AM.Core.FormatGold(pt.assets, true)),
+                string.format("  Active AH:     %.1f%% (%s)", best.oPct, AM.Core.FormatGold(pt.orders, true)),
+                "Total Empire:    " .. AM.Core.FormatGold(pt.total, true),
+            }
+        elseif best.kind == "NETWORTH" then
             local pt = best.point
             lines = {
                 "|cfff59e0b" .. AM.Core.FormatDateAxis(pt.t) .. "|r",
@@ -691,7 +848,7 @@ function Chart.Create(parent)
                     table.insert(lines, "Mid Book: " .. AM.Core.FormatGold(s.med))
                 end
                 table.insert(lines, "Listed: " .. AM.Core.FormatQty(s.qty) .. (s.top5Qty and (" (" .. AM.Core.FormatQty(s.top5Qty) .. " near floor)") or ""))
-                if self._pointRemoveHandler then
+                if self._pointRemoveHandler and AM.settings and AM.settings.chartPointDelete == true then
                     table.insert(lines, "Right-click the point to remove")
                 end
             end
@@ -723,8 +880,9 @@ function Chart.Create(parent)
     end)
 
     f:SetScript("OnMouseUp", function(self, button)
-        if button ~= "RightButton" or not self._pointRemoveHandler or self._isIndex
-            or self._cashflow or self._networth then return end
+        if button ~= "RightButton" or not self._pointRemoveHandler or not AM.settings
+            or AM.settings.chartPointDelete ~= true or self._isIndex
+            or self._cashflow or self._networth or self._liquidity then return end
         local point = pointUnderCursor(self)
         if point and point.sample then self._pointRemoveHandler(point.sample) end
     end)

@@ -25,6 +25,10 @@ StaticPopupDialogs["AZMET_REMOVE_CHART_POINT"] = {
     button1 = "Remove",
     button2 = "Cancel",
     OnAccept = function(_, data)
+        if not AM.settings or AM.settings.chartPointDelete ~= true then
+            print("|cffff7777[Azeroth Meteorology]|r Chart point removal is disabled; nothing was removed.")
+            return
+        end
         if not data or not AM.Core.RemoveHistoryPoint(data.region, data.itemID, data.sample, data.t, data.price) then
             print("|cffff7777[Azeroth Meteorology]|r The sample changed or is no longer available; nothing was removed.")
         end
@@ -691,6 +695,17 @@ local function buildMarketTab(parent)
     p._essRows = {}
     p._flipRows = {}
     p._deRows = {}
+
+    local watchEmpty = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    watchEmpty:SetPoint("TOPLEFT", wlScroll, "TOPLEFT", 8, -14)
+    watchEmpty:SetPoint("RIGHT", wlScroll, "RIGHT", -8, 0)
+    watchEmpty:SetJustifyH("LEFT")
+    watchEmpty:SetWordWrap(true)
+    watchEmpty:SetFont(STANDARD_TEXT_FONT, 10, "")
+    watchEmpty:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    watchEmpty:SetText("No tracked items yet.\nDrop an item in the box below, enter an item ID and press Enter, or use + BAGS.")
+    watchEmpty:Hide()
+    p._watchEmpty = watchEmpty
 
     local deFooter = side:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     deFooter:SetPoint("BOTTOMLEFT", 8, 5)
@@ -1484,6 +1499,7 @@ local function refreshMarket(p)
     if p._deRow then p._deRow:SetShown(isDeMode) end
     if p._addBox then p._addBox:SetShown(isWlMode) end
     if p._bagsBtn then p._bagsBtn:SetShown(isWlMode) end
+    p._watchEmpty:SetShown(isWlMode and #wl == 0)
     if p._essFooter then p._essFooter:SetShown(isEssMode) end
     if p._flipFooter then p._flipFooter:SetShown(isFlipMode) end
     if p._deFooter then p._deFooter:SetShown(isDeMode) end

@@ -31,6 +31,7 @@ class ChartRemovalTests(unittest.TestCase):
             function methods:GetEffectiveScale() return 1 end
             function methods:GetStringWidth() return 100 end
             function methods:GetStringHeight() return 30 end
+            function methods:SetText(text) self.text = text; lastText = text end
             local function object()
                 return setmetatable({ scripts = {} }, {
                     __index = function(_, key)
@@ -43,7 +44,21 @@ class ChartRemovalTests(unittest.TestCase):
                     end,
                 })
             end
-            CreateFrame = function() return object() end
+            createdFrames = {}
+            CreateFrame = function(_, name)
+                local frame = object()
+                table.insert(createdFrames, frame)
+                if name then _G[name] = frame end
+                return frame
+            end
+            UIParent = object()
+            GameTooltip = object()
+            UISpecialFrames = {}
+            tinsert = table.insert
+            StaticPopupDialogs = {}
+            StaticPopup_Show = function(name, text, _, data)
+                pendingPopup = { name = name, text = text, data = data }
+            end
             cursorX, cursorY = 0, 0
             GetCursorPosition = function() return cursorX, cursorY end
         """)
@@ -120,6 +135,9 @@ class ChartRemovalTests(unittest.TestCase):
             chart:SetPointRemoveHandler(function(sample) chosen = sample end)
             cursorX, cursorY = 101, 160
             chart.scripts.OnMouseUp(chart, "RightButton")
+            assert(chosen == nil)
+            AM.settings.chartPointDelete = true
+            chart.scripts.OnMouseUp(chart, "RightButton")
             assert(chosen == b)
             chosen = nil
             cursorX, cursorY = 101, 130
@@ -135,6 +153,60 @@ class ChartRemovalTests(unittest.TestCase):
             chart._cashflow = {}
             chart.scripts.OnMouseUp(chart, "RightButton")
             assert(chosen == nil)
+        """)
+
+    def test_breaker_defaults_presets_and_tooltip(self):
+        self.lua.execute("""
+            AzerothMeteorologyDB = nil
+            AM.Core.InitDB()
+            assert(AM.settings.chartPointDelete == false)
+            AzerothMeteorologyDB = { settings = {} }
+            AM.Core.InitDB()
+            assert(AM.settings.chartPointDelete == false)
+            AM.settings.chartPointDelete = true
+            AM.Core.InitDB()
+            assert(AM.settings.chartPointDelete == true)
+            AM.settings.chartPointDelete = false
+        """)
+        source = (ROOT / "UI.lua").read_text(encoding="utf-8")
+        self.lua.execute("assert(loadstring(...))('AzerothMeteorology', AM)", source)
+        self.lua.execute("""
+            AM.UI.OpenBreakerPanel()
+            local panel = AzerothMeteorologyBreakerPanel
+            local row
+            for _, r in ipairs(panel._rows) do
+                if r._def.key == "chartPointDelete" then row = r end
+            end
+            assert(row and row._on == false and row._def.default == false and row._def.minimal == false)
+            assert(row._def.desc:find("confirming") and row._def.desc:find("full%-scan cache"))
+            row.scripts.OnClick(row)
+            assert(AM.settings.chartPointDelete == true and row._on == true)
+            AM.Core.InitDB()
+            assert(AM.settings.chartPointDelete == true)
+
+            local buttons = {}
+            for _, frame in ipairs(createdFrames) do
+                if frame._label and frame._label.text then buttons[frame._label.text] = frame end
+            end
+            buttons.DEFAULTS.scripts.OnClick()
+            assert(AM.settings.chartPointDelete == false)
+            buttons["ALL ON"].scripts.OnClick()
+            assert(AM.settings.chartPointDelete == true)
+            buttons.MINIMAL.scripts.OnClick()
+            assert(AM.settings.chartPointDelete == false)
+
+            local chart = AM.Chart.Create(CreateFrame("Frame"))
+            chart:SetPointRemoveHandler(function() end)
+            chart._points = { { x = 100, y = 100, sample = { t = 1, min = 10 } } }
+            cursorX, cursorY = 100, 100
+            chart.scripts.OnEnter(chart)
+            chart.scripts.OnUpdate(chart)
+            assert(not lastText:find("Right%-click"))
+            AM.settings.chartPointDelete = true
+            chart.scripts.OnLeave(chart)
+            chart.scripts.OnEnter(chart)
+            chart.scripts.OnUpdate(chart)
+            assert(lastText:find("Right%-click"))
         """)
 
     def test_long_view_analysis_and_stale_confirmation(self):
@@ -158,6 +230,7 @@ class ChartRemovalTests(unittest.TestCase):
 
             StaticPopupDialogs = {}
             AM.UI = { COLORS = {}, State = {}, RegisterTab = function() end }
+            AM.settings.chartPointDelete = true
         """)
         source = (ROOT / "UI_Market.lua").read_text(encoding="utf-8")
         self.lua.execute("assert(loadstring(...))('AzerothMeteorology', AM)", source)
@@ -171,6 +244,11 @@ class ChartRemovalTests(unittest.TestCase):
             StaticPopupDialogs.AZMET_REMOVE_CHART_POINT.OnAccept(nil, data)
             assert(warning and #region.history[2838] == 2)
             data.price = 200
+            AM.settings.chartPointDelete = false
+            warning = nil
+            StaticPopupDialogs.AZMET_REMOVE_CHART_POINT.OnAccept(nil, data)
+            assert(warning and #region.history[2838] == 2)
+            AM.settings.chartPointDelete = true
             AM.region = { history = {} }
             warning = nil
             StaticPopupDialogs.AZMET_REMOVE_CHART_POINT.OnAccept(nil, data)
@@ -178,6 +256,85 @@ class ChartRemovalTests(unittest.TestCase):
             AM.region = region
             StaticPopupDialogs.AZMET_REMOVE_CHART_POINT.OnAccept(nil, data)
             assert(#region.history[2838] == 1 and region.history[2838][1].min == 110)
+        """)
+
+    def test_restore_all_markets_confirmation_and_cache(self):
+        source = (ROOT / "UI.lua").read_text(encoding="utf-8")
+        self.lua.execute("assert(loadstring(...))('AzerothMeteorology', AM)", source)
+        self.lua.execute("""
+            local region = AM.region
+            local other = { history = { [1] = {} }, excludedHistory = { [1] = { { t = 5, min = 5 } } } }
+            local a = { t = 2000, min = 1000, qty = 20 }
+            local b = { t = 1500, min = 700, qty = 12 }
+            local duplicate = { t = 3000, min = 100, qty = 55 }
+            local existing = { t = 3000, min = 100, qty = 9 }
+            region.history[2838] = { { t = 1000, min = 100 }, a, existing }
+            region.history[999] = { b, { t = 4000, min = 90 } }
+            region.watchlist[2838] = {}
+            region.realmLatest[2838] = { t = 3000, min = 100 }
+            region.realmStats[2838] = { p = { 1000, 100 }, ts = { 2000, 3000 } }
+            assert(AM.Core.RemoveHistoryPoint(region, 2838, a, a.t, a.min))
+            assert(AM.Core.RemoveHistoryPoint(region, 999, b, b.t, b.min))
+            table.insert(region.excludedHistory[2838], duplicate)
+            region.excludedHistory[555] = { "invalid" }
+            local before, count = AM.Stats.GetRollingMedian(2838)
+            assert(before == 100 and count == 2)
+            local notifications = 0
+            AM.Subscribe(function(event) if event == "HISTORY_UPDATED" then notifications = notifications + 1 end end)
+            AM.settings.chartPointDelete = false
+            AM.UI.OpenBreakerPanel()
+            local panel = AzerothMeteorologyBreakerPanel
+            local row
+            for _, r in ipairs(panel._rows) do
+                if r._def.key == "chartPointDelete" then row = r end
+            end
+            assert(row._revert and row._on == false)
+            row._revert.scripts.OnClick()
+            assert(pendingPopup.name == "AZMET_RESTORE_CHART_POINTS")
+            assert(#region.history[2838] == 2 and #region.history[999] == 1)
+            local popup = StaticPopupDialogs.AZMET_RESTORE_CHART_POINTS
+            AM.region = other
+            popup.OnAccept(nil, pendingPopup.data)
+            assert(#region.history[2838] == 2 and #other.excludedHistory[1] == 1)
+            AM.region = region
+            local getMarketKey = AM.Core.GetMarketKey
+            AM.Core.GetMarketKey = function() return "changed-market" end
+            popup.OnAccept(nil, pendingPopup.data)
+            assert(#region.history[2838] == 2 and notifications == 0)
+            AM.Core.GetMarketKey = getMarketKey
+            popup.OnAccept(nil, pendingPopup.data)
+            assert(notifications == 1)
+            assert(#region.history[2838] == 3 and region.history[2838][2] == a and region.history[2838][3] == existing)
+            assert(#region.history[999] == 2 and region.history[999][1] == b)
+            assert(region.excludedHistory[2838] == nil and region.excludedHistory[999] == nil)
+            assert(region.excludedHistory[555][1] == "invalid")
+            assert(region.restoredHistoryDuplicates[2838][1] == duplicate)
+            assert(#other.excludedHistory[1] == 1 and #other.history[1] == 0)
+            assert(region.realmLatest[2838].min == 100 and #region.realmStats[2838].p == 2)
+            local median, n = AM.Stats.GetRollingMedian(2838)
+            assert(median == 100 and n == 3)
+            local basket = AM.Core.BuildMacroIndexHistory()
+            assert(#basket == 3)
+            popup.OnAccept(nil, pendingPopup.data)
+            assert(#region.history[2838] == 3 and notifications == 1)
+        """)
+
+    def test_restore_preserves_over_cap_and_invalid_history(self):
+        self.lua.execute("""
+            local region = AM.region
+            local samples = {}
+            for i = 1, AM.MAX_HISTORY do samples[i] = { t = i, min = i } end
+            region.history[1] = samples
+            local restored = { t = 0, min = 100, qty = 1 }
+            region.excludedHistory = { [1] = { restored }, [2] = { { t = 8, min = 7 } } }
+            region.history[2] = "unrecognized"
+            local n, duplicate, skipped = AM.Core.RestoreExcludedHistory(region)
+            assert(n == 1 and duplicate == 0 and skipped == 1)
+            assert(#region.history[1] == AM.MAX_HISTORY + 1 and region.history[1][1] == restored)
+            assert(region.history[2] == "unrecognized" and #region.excludedHistory[2] == 1)
+            region.excludedHistory[3] = { [1] = { t = 1, min = 5 }, extra = "preserve" }
+            n, duplicate, skipped = AM.Core.RestoreExcludedHistory(region)
+            assert(n == 0 and skipped == 2 and region.excludedHistory[3].extra == "preserve")
         """)
 
 

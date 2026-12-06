@@ -833,8 +833,10 @@ function Ledger.GetAggregatedAssets()
     local grandTotal = 0
     for itemID, rec in pairs(byItem) do
         local name, _, quality, _, _, _, _, _, _, icon, sellPrice = AM.Core.GetItemInfo(itemID)
+        local qualityUnknown = quality == nil
         quality = quality or 1
         if quality >= 1 then
+            local vendorUnknown = sellPrice == nil
             sellPrice = sellPrice or 0
             local unitPrice = AM.Core.GetBestKnownPrice(itemID)
             -- Honest liquidation value: net AH (after 5% cut) if above vendor floor, else vendor value
@@ -865,6 +867,8 @@ function Ledger.GetAggregatedAssets()
                 totalValue = totalVal,
                 vendorValue = sellPrice * rec.totalQty,
                 breakdown = table.concat(parts, " · "),
+                owners = rec.chars,
+                valuationUncertain = qualityUnknown or vendorUnknown or not (unitPrice and unitPrice > 0),
             })
         end
     end
@@ -874,6 +878,81 @@ function Ledger.GetAggregatedAssets()
         return a.totalQty > b.totalQty
     end)
     return list, grandTotal
+end
+
+local function ownedOrderNetValue(order)
+    local askTotal = order.totalPrice or 0
+    local mktMin = order.itemID and AM.Core.GetBestKnownPrice(order.itemID) or nil
+    local qty = math.max(1, order.qty or 1)
+    local capped = (mktMin and mktMin > 0) and math.min(askTotal, mktMin * qty) or askTotal
+    return math.floor(capped * 0.95), mktMin and mktMin > 0
+end
+
+-- Divide the existing bag/bank valuation by its actual snapshot owners.
+function Ledger.GetCharacterAssetBreakdown(assets)
+    if not AM.region then return {}, 0, 0 end
+    if not assets then assets = Ledger.GetAggregatedAssets() end
+    local byName = {}
+    local function entry(name)
+        if not byName[name] then
+            local char = type(AM.region.characters) == "table" and AM.region.characters[name]
+            local classFile = type(char) == "table" and char.classFile or nil
+            byName[name] = { name = name, classFile = classFile, wallet = nil, assets = nil, uncertain = 0 }
+        end
+        return byName[name]
+    end
+    if type(AM.region.characters) == "table" then
+        for name in pairs(AM.region.characters) do entry(name) end
+    end
+    if type(AM.region.wallets) == "table" then
+        for name, value in pairs(AM.region.wallets) do
+            local row = entry(name)
+            if type(value) == "number" and value >= 0 and value == value and value < math.huge then row.wallet = value end
+        end
+    end
+    if type(AM.region.assets) == "table" then
+        for name, data in pairs(AM.region.assets) do
+            if type(data) == "table" then entry(name).assets = 0 end
+        end
+    end
+    if type(AM.region.ownedOrders) == "table" then
+        local now = time()
+        for name, orders in pairs(AM.region.ownedOrders) do
+            local row = entry(name)
+            if type(orders) == "table" then
+                for _, order in ipairs(orders) do
+                    local valid = type(order) == "table" and (order.char == nil or order.char == name)
+                        and type(order.itemID) == "number" and order.itemID > 0
+                        and type(order.qty) == "number" and order.qty > 0 and order.qty < math.huge
+                        and type(order.totalPrice) == "number" and order.totalPrice > 0 and order.totalPrice < math.huge
+                        and type(order.t) == "number" and order.t > 0 and order.t <= now
+                    if valid then
+                        local net, hasMarket = ownedOrderNetValue(order)
+                        row.orders = (row.orders or 0) + net
+                        row.ordersOldest = math.min(row.ordersOldest or order.t, order.t)
+                        if not hasMarket then row.ordersUncertain = true end
+                    else
+                        row.ordersSkipped = (row.ordersSkipped or 0) + 1
+                    end
+                end
+            end
+        end
+    end
+    for _, item in ipairs(assets) do
+        for name, qty in pairs(item.owners or {}) do
+            local row = entry(name)
+            row.assets = (row.assets or 0) + item.unitPrice * qty
+            if item.valuationUncertain then row.uncertain = row.uncertain + 1 end
+        end
+    end
+    local rows, walletTotal, assetsTotal = {}, 0, 0
+    for _, row in pairs(byName) do
+        table.insert(rows, row)
+        walletTotal = walletTotal + (row.wallet or 0)
+        assetsTotal = assetsTotal + (row.assets or 0)
+    end
+    table.sort(rows, function(a, b) return a.name < b.name end)
+    return rows, walletTotal, assetsTotal
 end
 
 -- Cross-alt ownership lookup for item tooltips & crafting profit (bags + bank + active AH orders)
@@ -1128,6 +1207,8 @@ local function captureOwnedAuctions()
                 qty = qty,
                 unitPrice = unit,
                 totalPrice = totalBuy,
+                priceKind = info.buyoutAmount and info.buyoutAmount > 0 and "buyout"
+                    or (not info.buyoutAmount and info.bidAmount and info.bidAmount > 0 and "bid" or nil),
                 timeLeft = info.timeLeftSeconds or 0,
                 char = charKey,
                 t = now,
@@ -1162,11 +1243,7 @@ function Ledger.GetNetWorthBreakdown(precomputedAssetsTotal)
     local orders = Ledger.GetAllOwnedOrders()
     local ordersTotal = 0
     for _, o in ipairs(orders) do
-        local askTotal = o.totalPrice or 0
-        local mktMin = o.itemID and AM.Core.GetBestKnownPrice(o.itemID) or nil
-        local qty = math.max(1, o.qty or 1)
-        local capped = (mktMin and mktMin > 0) and math.min(askTotal, mktMin * qty) or askTotal
-        ordersTotal = ordersTotal + math.floor(capped * 0.95)
+        ordersTotal = ordersTotal + ownedOrderNetValue(o)
     end
     local total = walletTotal + assetsTotal + ordersTotal
 
@@ -1205,18 +1282,23 @@ end
 
 function Ledger.GetAllOwnedOrders()
     if not AM.region then return {} end
-    local out = {}
+    local entries, out = {}, {}
     for charName, list in pairs(AM.region.ownedOrders) do
         if type(list) == "table" then
-            for _, o in ipairs(list) do
-                table.insert(out, o)
+            for index, o in ipairs(list) do
+                table.insert(entries, { order = o, owner = charName, index = index })
             end
         end
     end
-    table.sort(out, function(a, b)
-        if a.char ~= b.char then return a.char < b.char end
-        return (a.name or "") < (b.name or "")
+    table.sort(entries, function(a, b)
+        local ac, bc = a.order.char or "", b.order.char or ""
+        if ac ~= bc then return ac < bc end
+        local an, bn = a.order.name or "", b.order.name or ""
+        if an ~= bn then return an < bn end
+        if a.owner ~= b.owner then return a.owner < b.owner end
+        return a.index < b.index
     end)
+    for i, entry in ipairs(entries) do out[i] = entry.order end
     return out
 end
 

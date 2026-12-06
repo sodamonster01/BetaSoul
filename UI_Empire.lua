@@ -15,6 +15,704 @@ local ledgerTradeSort = "PROFIT" -- PROFIT | SPREAD | VOL
 local assetsHorizon = 30        -- 7=7D, 30=30D, 0=ALL
 local assetsSearch = ""
 
+local CLASS_COLORS = {
+    WARRIOR = { 0xc7/255, 0x9c/255, 0x6e/255 }, PALADIN = { 0xf5/255, 0x8c/255, 0xba/255 },
+    HUNTER = { 0xab/255, 0xd4/255, 0x73/255 }, ROGUE = { 1, 0xf5/255, 0x69/255 },
+    PRIEST = { 1, 1, 1 }, SHAMAN = { 0, 0x70/255, 0xde/255 },
+    MAGE = { 0x40/255, 0xc7/255, 0xeb/255 }, WARLOCK = { 0x87/255, 0x87/255, 0xed/255 },
+    DRUID = { 1, 0x7d/255, 0x0a/255 }, DEATHKNIGHT = { 0xc4/255, 0x1f/255, 0x3b/255 },
+    MONK = { 0, 1, 0x96/255 }, DEMONHUNTER = { 0xa3/255, 0x30/255, 0xc9/255 },
+    EVOKER = { 0x33/255, 0x93/255, 0x7f/255 },
+}
+
+local function characterColor(classFile)
+    local fallback = CLASS_COLORS[classFile]
+    if not fallback then return 0.55, 0.55, 0.55 end
+    local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
+    if c and c.r and c.g and c.b then return c.r, c.g, c.b end
+    return fallback[1], fallback[2], fallback[3]
+end
+
+local function makePiePalette()
+    local palette = {}
+    for hue = 0, 11 do
+        local h = hue / 2
+        local sector, fraction = math.floor(h), h - math.floor(h)
+        for _, saturation in ipairs({ 0.65, 0.95 }) do
+            for _, value in ipairs({ 0.80, 1 }) do
+                local p = value * (1 - saturation)
+                local q = value * (1 - saturation * fraction)
+                local t = value * (1 - saturation * (1 - fraction))
+                local colors = {
+                    { value, t, p }, { q, value, p }, { p, value, t },
+                    { p, q, value }, { t, p, value }, { value, p, q },
+                }
+                table.insert(palette, colors[sector + 1])
+            end
+        end
+    end
+    return palette
+end
+
+local PIE_PALETTE = makePiePalette()
+
+local function assignPieColors(rows)
+    local sorted, used, assignedClass = {}, {}, {}
+    for _, row in ipairs(rows) do table.insert(sorted, row) end
+    table.sort(sorted, function(a, b) return a.name < b.name end)
+    for _, row in ipairs(sorted) do
+        local class = CLASS_COLORS[row.classFile] and row.classFile or "UNKNOWN"
+        local r, g, b = characterColor(row.classFile)
+        local color = { r, g, b }
+        local collision = false
+        for _, taken in ipairs(used) do
+            if math.abs(r - taken[1]) < 0.001 and math.abs(g - taken[2]) < 0.001
+                and math.abs(b - taken[3]) < 0.001 then collision = true; break end
+        end
+        if not assignedClass[class] and not collision then
+            row.pieColor, row.pieAdjusted = color, false
+            table.insert(used, color)
+            assignedClass[class] = true
+        else
+            row.pieColor, row.pieAdjusted = nil, true
+        end
+    end
+    local available, reuse = {}, 0
+    for i = 1, #PIE_PALETTE do available[i] = true end
+    for _, row in ipairs(sorted) do
+        if not row.pieColor then
+            local best, bestDistance = nil, 0
+            for i, candidate in ipairs(PIE_PALETTE) do
+                if available[i] then
+                    local minDistance = math.huge
+                    for _, taken in ipairs(used) do
+                        local dr, dg, db = candidate[1] - taken[1], candidate[2] - taken[2], candidate[3] - taken[3]
+                        minDistance = math.min(minDistance, dr * dr + dg * dg + db * db)
+                    end
+                    if minDistance > bestDistance then best, bestDistance = i, minDistance end
+                end
+            end
+            if best then
+                available[best] = false
+                row.pieColor = PIE_PALETTE[best]
+                table.insert(used, row.pieColor)
+            else
+                reuse = reuse + 1
+                row.pieColor = PIE_PALETTE[(reuse - 1) % #PIE_PALETTE + 1]
+            end
+        end
+    end
+end
+
+local function showPieOutline(pie, show)
+    if show and not pie._outline then
+        pie._outline = {}
+        for i = 1, 96 do
+            local line = pie:CreateLine(nil, "OVERLAY")
+            local a, b = (i - 1) * 2 * math.pi / 96, i * 2 * math.pi / 96
+            line:SetThickness(3)
+            line:SetColorTexture(0.65, 0.72, 0.78, 1)
+            line:SetStartPoint("CENTER", pie, math.cos(a) * 90, math.sin(a) * 90)
+            line:SetEndPoint("CENTER", pie, math.cos(b) * 90, math.sin(b) * 90)
+            pie._outline[i] = line
+        end
+    end
+    for _, line in ipairs(pie._outline or {}) do line:SetShown(show) end
+end
+
+local function drawAssetPie(pie, rows, key, total)
+    local positive = {}
+    for _, row in ipairs(rows) do
+        if row[key] and row[key] > 0 then table.insert(positive, row) end
+    end
+    table.sort(positive, function(a, b)
+        if a[key] ~= b[key] then return a[key] > b[key] end
+        return a.name < b.name
+    end)
+    local sigParts = { tostring(total or 0), tostring(#positive) }
+    for i = 1, #positive do
+        local row = positive[i]
+        local c = row.pieColor
+        sigParts[#sigParts + 1] = string.format("%s:%.0f:%.4f:%.4f:%.4f",
+            tostring(row.name), row[key] or 0, c[1], c[2], c[3])
+    end
+    local sig = table.concat(sigParts, "|")
+    if pie._lastSig == sig then
+        return positive
+    end
+    pie._lastSig = sig
+    local edges, sum = {}, 0
+    for i, row in ipairs(positive) do
+        sum = sum + row[key]
+        edges[i] = sum / total
+    end
+    local n, runs = 80, {}
+    local tooMany = #positive > 200
+    if total > 0 and not tooMany then
+        for y = 0, n - 1 do
+            local run, start = nil, 0
+            for x = 0, n do
+                local index
+                if x < n then
+                    local dx, dy = x + 0.5 - n / 2, y + 0.5 - n / 2
+                    if dx * dx + dy * dy <= (n / 2) ^ 2 then
+                        local angle = math.atan2(dx, dy) / (2 * math.pi)
+                        if angle < 0 then angle = angle + 1 end
+                        for i = 1, #edges do
+                            if angle < edges[i] or i == #edges then index = i; break end
+                        end
+                    end
+                end
+                if index ~= run then
+                    if run then table.insert(runs, { x = start, y = y, width = x - start, index = run }) end
+                    run, start = index, x
+                end
+            end
+        end
+    end
+    tooMany = tooMany or #runs > 800
+    if tooMany then runs = {} end
+    for i, run in ipairs(runs) do
+        local texture = pie._pixels[i]
+        if not texture then
+            texture = pie:CreateTexture(nil, "ARTWORK")
+            pie._pixels[i] = texture
+        end
+        local color = positive[run.index].pieColor
+        texture:SetColorTexture(color[1], color[2], color[3], 1)
+        texture:SetSize(run.width * 2.25, 2.25)
+        texture:ClearAllPoints()
+        texture:SetPoint("BOTTOMLEFT", pie, "BOTTOMLEFT", run.x * 2.25, run.y * 2.25)
+        texture:Show()
+    end
+    for i = #runs + 1, #pie._pixels do pie._pixels[i]:Hide() end
+    for i, row in ipairs(tooMany and {} or positive) do
+        local line = pie._lines[i]
+        if not line then
+            line = pie:CreateLine(nil, "OVERLAY")
+            line:SetThickness(1)
+            line:SetColorTexture(0.04, 0.06, 0.09, 1)
+            pie._lines[i] = line
+        end
+        local previous = i == 1 and 0 or edges[i - 1]
+        local angle = previous * 2 * math.pi
+        line:SetStartPoint("CENTER", pie, 0, 0)
+        line:SetEndPoint("CENTER", pie, math.sin(angle) * 90, math.cos(angle) * 90)
+        line:SetShown(#positive > 1)
+    end
+    for i = (tooMany and 1 or #positive + 1), #pie._lines do pie._lines[i]:Hide() end
+    showPieOutline(pie, total > 0 and not tooMany)
+    if total <= 0 then
+        pie._empty:SetText("No positive known value")
+    elseif tooMany then
+        pie._empty:SetText("Too many slices to draw; see list")
+    else
+        pie._empty:SetText("")
+    end
+    return positive
+end
+
+local function createAssetPiePanel(parent, title, x)
+    local panel = CreateFrame("Frame", nil, parent)
+    panel:SetSize(310, 420)
+    panel:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -42)
+    local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    heading:SetPoint("TOP", 0, 0)
+    heading:SetFont(STANDARD_TEXT_FONT, 12, "OUTLINE")
+    heading:SetText(title)
+    local pie = CreateFrame("Frame", nil, panel)
+    pie:SetSize(180, 180)
+    pie:SetPoint("TOP", 0, -22)
+    pie._pixels, pie._lines = {}, {}
+    pie._empty = pie:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    pie._empty:SetPoint("CENTER")
+    pie._empty:SetWidth(170)
+    pie._empty:SetFont(STANDARD_TEXT_FONT, 10, "")
+    panel._pie = pie
+    local total = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    total:SetPoint("TOP", pie, "BOTTOM", 0, -5)
+    total:SetFont(STANDARD_TEXT_FONT, 10, "")
+    panel._total = total
+    local scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 0, -230)
+    scroll:SetPoint("BOTTOMRIGHT", -24, 0)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(280, 1)
+    scroll:SetScrollChild(content)
+    panel._content, panel._rows = content, {}
+    return panel
+end
+
+local function updateAssetPiePanel(panel, rows, key, total)
+    local positive = drawAssetPie(panel._pie, rows, key, total)
+    local ordered, used = {}, {}
+    for _, row in ipairs(positive) do table.insert(ordered, row); used[row] = true end
+    for _, row in ipairs(rows) do if not used[row] then table.insert(ordered, row) end end
+    panel._total:SetText((key == "wallet" and "Known total: " or "Estimated total: ") .. AM.Core.FormatGold(total))
+    for i, row in ipairs(ordered) do
+        local line = panel._rows[i]
+        if not line then
+            line = CreateFrame("Frame", nil, panel._content)
+            line:SetSize(274, 20)
+            line:SetPoint("TOPLEFT", 4, -(i - 1) * 20)
+            line._name = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            line._name:SetPoint("LEFT")
+            line._name:SetWidth(115)
+            line._name:SetJustifyH("LEFT")
+            line._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+            line._value = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            line._value:SetPoint("RIGHT")
+            line._value:SetWidth(155)
+            line._value:SetJustifyH("RIGHT")
+            line._value:SetFont(STANDARD_TEXT_FONT, 10, "")
+            panel._rows[i] = line
+        end
+        local value = row[key]
+        local amount = value ~= nil and AM.Core.FormatGold(value) or "No snapshot"
+        local share = value ~= nil and total > 0 and string.format(" (%.1f%%)", value / total * 100) or ""
+        local mark = key == "assets" and row.uncertain > 0 and " *" or ""
+        local class = CLASS_COLORS[row.classFile] and "" or " ?"
+        line._name:SetText(row.name .. class .. (row.pieAdjusted and " ~" or ""))
+        line._value:SetText(amount .. share .. mark)
+        line._name:SetTextColor(row.pieColor[1], row.pieColor[2], row.pieColor[3])
+        line:Show()
+    end
+    for i = #ordered + 1, #panel._rows do panel._rows[i]:Hide() end
+    panel._content:SetHeight(math.max(1, #ordered * 20))
+end
+
+local function createWealthPanel(parent)
+    local panel = CreateFrame("Frame", nil, parent)
+    panel:SetPoint("TOPLEFT", 14, -42)
+    panel:SetPoint("BOTTOMRIGHT", -14, 42)
+    local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    heading:SetPoint("TOPLEFT", 0, 0)
+    heading:SetFont(STANDARD_TEXT_FONT, 10, "")
+    heading:SetText("|cff38bdf8WALLET|r + |cfff59e0bBAG/BANK|r (stacked)       |cffb36bdbAH SAVED|r (separate; live unknown)")
+    local scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 0, -24)
+    scroll:SetPoint("BOTTOMRIGHT", -24, 0)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(620, 1)
+    scroll:SetScrollChild(content)
+    panel._content, panel._rows = content, {}
+    panel:Hide()
+    return panel
+end
+
+local function updateWealthPanel(panel, rows)
+    local maxValue = 0
+    for _, row in ipairs(rows) do
+        maxValue = math.max(maxValue, (row.wallet or 0) + (row.assets or 0), row.orders or 0)
+    end
+    for i, row in ipairs(rows) do
+        local line = panel._rows[i]
+        if not line then
+            line = CreateFrame("Frame", nil, panel._content)
+            line:SetSize(620, 60)
+            line:SetPoint("TOPLEFT", 0, -(i - 1) * 62)
+            line._name = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            line._name:SetPoint("TOPLEFT", 4, -4)
+            line._name:SetWidth(115)
+            line._name:SetJustifyH("LEFT")
+            line._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+            line._wallet = line:CreateTexture(nil, "ARTWORK")
+            line._wallet:SetColorTexture(0.22, 0.74, 0.97, 1)
+            line._assets = line:CreateTexture(nil, "ARTWORK")
+            line._assets:SetColorTexture(0.96, 0.62, 0.04, 1)
+            line._orders = line:CreateTexture(nil, "ARTWORK")
+            line._orders:SetColorTexture(0.70, 0.42, 0.86, 1)
+            line._values = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            line._values:SetPoint("TOPLEFT", 126, -33)
+            line._values:SetWidth(480)
+            line._values:SetJustifyH("LEFT")
+            line._values:SetFont(STANDARD_TEXT_FONT, 10, "")
+            line:EnableMouse(true)
+            UI.AttachTooltip(line, function(self)
+                local data = self._wealthData
+                if not data then return end
+                GameTooltip:AddLine(data.name, 0.22, 0.74, 0.97)
+                GameTooltip:AddLine("Wallet: " .. (data.wallet ~= nil and AM.Core.FormatGold(data.wallet) or "unknown"))
+                GameTooltip:AddLine("Bags/bank: " .. (data.assets ~= nil and AM.Core.FormatGold(data.assets) or "unknown")
+                    .. (data.uncertain > 0 and " (item values incomplete)" or ""))
+                GameTooltip:AddLine("AH saved: " .. (data.orders ~= nil and AM.Core.FormatGold(data.orders) or "unknown")
+                    .. " (live status unknown)", 0.85, 0.90, 0.95, true)
+                if data.ordersOldest then
+                    GameTooltip:AddLine("Oldest included AH record: " .. date("%Y-%m-%d %H:%M", data.ordersOldest))
+                end
+                if data.ordersSkipped and data.ordersSkipped > 0 then
+                    GameTooltip:AddLine("Some saved auction records lack reliable attribution or price and were omitted.", 1, 0.7, 0.3, true)
+                end
+                if data.ordersUncertain then
+                    GameTooltip:AddLine("Some saved auctions have no market price; their saved listing value was used.", 1, 0.7, 0.3, true)
+                end
+                GameTooltip:AddLine("Saved listing values may reflect a bid or buyout.", 0.85, 0.90, 0.95, true)
+                GameTooltip:AddLine("AH snapshots may overlap bag/bank snapshots; they are not added.", 0.85, 0.90, 0.95, true)
+            end, "ANCHOR_RIGHT")
+            panel._rows[i] = line
+        end
+        line._wealthData = row
+        local class = CLASS_COLORS[row.classFile] and "" or " ?"
+        line._name:SetText(row.name .. class .. (row.pieAdjusted and " ~" or ""))
+        line._name:SetTextColor(row.pieColor[1], row.pieColor[2], row.pieColor[3])
+        local scale = maxValue > 0 and 460 / maxValue or 0
+        local walletWidth = (row.wallet or 0) * scale
+        local assetWidth = (row.assets or 0) * scale
+        local orderWidth = (row.orders or 0) * scale
+        local function setBar(texture, x, y, width, height)
+            if width > 0 then
+                texture:ClearAllPoints()
+                texture:SetPoint("TOPLEFT", line, "TOPLEFT", x, y)
+                texture:SetSize(width, height)
+                texture:Show()
+            else
+                texture:Hide()
+            end
+        end
+        setBar(line._wallet, 126, -3, walletWidth, 10)
+        setBar(line._assets, 126 + walletWidth, -3, assetWidth, 10)
+        setBar(line._orders, 126, -19, orderWidth, 8)
+        local wallet = row.wallet ~= nil and AM.Core.FormatGold(row.wallet) or "?"
+        local assets = row.assets ~= nil and AM.Core.FormatGold(row.assets) or "?"
+        local orders = row.orders ~= nil and AM.Core.FormatGold(row.orders) or "?"
+        local orderMark = (row.ordersSkipped or row.ordersUncertain) and "*" or ""
+        line._values:SetText("W " .. wallet .. "   B " .. assets .. (row.uncertain > 0 and "*" or "")
+            .. "   AH saved " .. orders .. orderMark .. " (live ?)")
+        line:Show()
+    end
+    for i = #rows + 1, #panel._rows do panel._rows[i]:Hide() end
+    panel._content:SetHeight(math.max(1, #rows * 62))
+end
+
+local function createLiquidityPanel(parent)
+    local panel = CreateFrame("Frame", nil, parent)
+    panel:SetPoint("TOPLEFT", 14, -42)
+    panel:SetPoint("BOTTOMRIGHT", -14, 42)
+
+    local pieHeading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pieHeading:SetPoint("TOPLEFT", 0, 0)
+    pieHeading:SetWidth(248)
+    pieHeading:SetJustifyH("CENTER")
+    pieHeading:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
+    pieHeading:SetText("EMPIRE LIQUIDITY MIX")
+
+    local pie = CreateFrame("Frame", nil, panel)
+    pie:SetSize(180, 180)
+    pie:SetPoint("TOPLEFT", 34, -20)
+    pie._pixels, pie._lines = {}, {}
+    pie._empty = pie:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    pie._empty:SetPoint("CENTER")
+    pie._empty:SetWidth(170)
+    pie._empty:SetFont(STANDARD_TEXT_FONT, 10, "")
+    panel._pie = pie
+
+    local headline = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    headline:SetPoint("TOPLEFT", 4, -208)
+    headline:SetWidth(240)
+    headline:SetJustifyH("CENTER")
+    headline:SetFont(STANDARD_TEXT_FONT, 11, "OUTLINE")
+    panel._headline = headline
+
+    local barFrame = CreateFrame("Frame", nil, panel)
+    barFrame:SetSize(240, 12)
+    barFrame:SetPoint("TOPLEFT", 4, -228)
+    local barBg = barFrame:CreateTexture(nil, "BACKGROUND")
+    barBg:SetAllPoints(barFrame)
+    barBg:SetColorTexture(0.08, 0.11, 0.16, 1)
+    panel._barWallet = barFrame:CreateTexture(nil, "ARTWORK")
+    panel._barWallet:SetColorTexture(0.22, 0.74, 0.97, 1)
+    panel._barAssets = barFrame:CreateTexture(nil, "ARTWORK")
+    panel._barAssets:SetColorTexture(0.96, 0.62, 0.04, 1)
+    panel._barOrders = barFrame:CreateTexture(nil, "ARTWORK")
+    panel._barOrders:SetColorTexture(0.70, 0.42, 0.86, 1)
+    panel._barFrame = barFrame
+
+    local function makeLegendRow(y, label, r, g, b)
+        local l = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        l:SetPoint("TOPLEFT", 4, y)
+        l:SetWidth(112)
+        l:SetJustifyH("LEFT")
+        l:SetFont(STANDARD_TEXT_FONT, 10, "")
+        l:SetTextColor(r, g, b, 1)
+        l:SetText(label)
+        local v = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        v:SetPoint("TOPLEFT", 116, y)
+        v:SetWidth(128)
+        v:SetJustifyH("RIGHT")
+        v:SetFont(STANDARD_TEXT_FONT, 10, "")
+        v:SetTextColor(0.88, 0.92, 0.96, 1)
+        return v
+    end
+
+    panel._legWallet = makeLegendRow(-250, "Liquid (Wallet)", 0.22, 0.74, 0.97)
+    panel._legAssets = makeLegendRow(-270, "Bags & Bank", 0.96, 0.62, 0.04)
+    panel._legOrders = makeLegendRow(-290, "Active AH Orders", 0.70, 0.42, 0.86)
+
+    local div = panel:CreateTexture(nil, "ARTWORK")
+    div:SetSize(240, 1)
+    div:SetPoint("TOPLEFT", 4, -310)
+    div:SetColorTexture(0.20, 0.28, 0.36, 0.9)
+
+    panel._legNonLiq = makeLegendRow(-318, "Non-Liquid Total", 0.96, 0.76, 0.38)
+    panel._legTotal = makeLegendRow(-338, "Empire Total", 0.20, 0.83, 0.60)
+
+    local trendHeading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    trendHeading:SetPoint("TOPLEFT", 262, 0)
+    trendHeading:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+    trendHeading:SetText("DAILY LIQUIDITY RATIO TREND")
+
+    local trendChart = AM.Chart.Create(panel)
+    trendChart:SetSize(390, 158)
+    trendChart:SetPoint("TOPLEFT", 262, -16)
+    panel._chart = trendChart
+
+    local altHeading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    altHeading:SetPoint("TOPLEFT", 262, -184)
+    altHeading:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+    altHeading:SetText("PER-CHARACTER LIQUID VS NON-LIQUID")
+
+    local scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 262, -202)
+    scroll:SetPoint("BOTTOMRIGHT", -22, 0)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(364, 1)
+    scroll:SetScrollChild(content)
+    panel._content, panel._rows = content, {}
+
+    panel:Hide()
+    return panel
+end
+
+local function updateLiquidityPanel(panel, nw, rows, filteredHistory, horizonLabel)
+    local walletTotal = math.max(0, (nw and nw.walletTotal) or 0)
+    local assetsTotal = math.max(0, (nw and nw.assetsTotal) or 0)
+    local ordersTotal = math.max(0, (nw and nw.ordersTotal) or 0)
+    local nonLiqTotal = assetsTotal + ordersTotal
+    local grand = walletTotal + nonLiqTotal
+
+    local slices = {
+        { name = "Liquid (Wallet)", value = walletTotal, pieColor = { 0.22, 0.74, 0.97 } },
+        { name = "Bags & Bank", value = assetsTotal, pieColor = { 0.96, 0.62, 0.04 } },
+        { name = "Active AH Orders", value = ordersTotal, pieColor = { 0.70, 0.42, 0.86 } },
+    }
+    drawAssetPie(panel._pie, slices, "value", grand)
+
+    local wPct = grand > 0 and (walletTotal / grand * 100) or 0
+    local aPct = grand > 0 and (assetsTotal / grand * 100) or 0
+    local oPct = grand > 0 and (ordersTotal / grand * 100) or 0
+    local nonLiqPct = grand > 0 and (nonLiqTotal / grand * 100) or 0
+
+    if grand > 0 then
+        panel._headline:SetText(string.format("|cff38bdf8LIQUID %.1f%%|r   |cfff59e0bNON-LIQ %.1f%%|r", wPct, nonLiqPct))
+    else
+        panel._headline:SetText("|cff64748bNo known empire value|r")
+    end
+
+    local function setSeg(tex, parentBar, x, width)
+        if width and width > 0 then
+            tex:ClearAllPoints()
+            tex:SetPoint("TOPLEFT", parentBar, "TOPLEFT", x, 0)
+            tex:SetSize(width, parentBar:GetHeight() or 12)
+            tex:Show()
+        else
+            tex:Hide()
+        end
+    end
+    local barW = 240
+    local bw = grand > 0 and (walletTotal / grand * barW) or 0
+    local ba = grand > 0 and (assetsTotal / grand * barW) or 0
+    local bo = grand > 0 and (ordersTotal / grand * barW) or 0
+    setSeg(panel._barWallet, panel._barFrame, 0, bw)
+    setSeg(panel._barAssets, panel._barFrame, bw, ba)
+    setSeg(panel._barOrders, panel._barFrame, bw + ba, bo)
+
+    local function fmtLeg(val, pct)
+        if grand > 0 then
+            return string.format("%s (%.1f%%)", AM.Core.FormatGold(val, true), pct)
+        end
+        return AM.Core.FormatGold(val, true)
+    end
+    panel._legWallet:SetText(fmtLeg(walletTotal, wPct))
+    panel._legAssets:SetText(fmtLeg(assetsTotal, aPct))
+    panel._legOrders:SetText(fmtLeg(ordersTotal, oPct))
+    panel._legNonLiq:SetText(fmtLeg(nonLiqTotal, nonLiqPct))
+    panel._legTotal:SetText(AM.Core.FormatGold(grand, true))
+
+    if panel._chart and panel._chart.SetLiquidity then
+        panel._chart:SetLiquidity(filteredHistory or (nw and nw.history) or {}, horizonLabel)
+    end
+
+    local sorted = {}
+    for _, row in ipairs(rows or {}) do table.insert(sorted, row) end
+    table.sort(sorted, function(a, b)
+        local ta = (a.wallet or 0) + (a.assets or 0) + (a.orders or 0)
+        local tb = (b.wallet or 0) + (b.assets or 0) + (b.orders or 0)
+        if ta ~= tb then return ta > tb end
+        return a.name < b.name
+    end)
+
+    local rowBarW = 160
+    for i, row in ipairs(sorted) do
+        local line = panel._rows[i]
+        if not line then
+            line = CreateFrame("Frame", nil, panel._content)
+            line:SetSize(362, 24)
+            line:SetPoint("TOPLEFT", 0, -(i - 1) * 26)
+            line._name = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            line._name:SetPoint("LEFT", 4, 0)
+            line._name:SetWidth(94)
+            line._name:SetJustifyH("LEFT")
+            line._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+            local rBar = CreateFrame("Frame", nil, line)
+            rBar:SetSize(rowBarW, 10)
+            rBar:SetPoint("LEFT", 102, 0)
+            local rBg = rBar:CreateTexture(nil, "BACKGROUND")
+            rBg:SetAllPoints(rBar)
+            rBg:SetColorTexture(0.08, 0.11, 0.16, 1)
+            line._bar = rBar
+            line._wallet = rBar:CreateTexture(nil, "ARTWORK")
+            line._wallet:SetColorTexture(0.22, 0.74, 0.97, 1)
+            line._assets = rBar:CreateTexture(nil, "ARTWORK")
+            line._assets:SetColorTexture(0.96, 0.62, 0.04, 1)
+            line._orders = rBar:CreateTexture(nil, "ARTWORK")
+            line._orders:SetColorTexture(0.70, 0.42, 0.86, 1)
+            line._pct = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            line._pct:SetPoint("RIGHT", -4, 0)
+            line._pct:SetWidth(92)
+            line._pct:SetJustifyH("RIGHT")
+            line._pct:SetFont(STANDARD_TEXT_FONT, 10, "")
+            line:EnableMouse(true)
+            UI.AttachTooltip(line, function(self)
+                local d = self._liqData
+                if not d then return end
+                local wv = math.max(0, d.wallet or 0)
+                local av = math.max(0, d.assets or 0)
+                local ov = math.max(0, d.orders or 0)
+                local nl = av + ov
+                local tot = wv + nl
+                GameTooltip:AddLine(d.name, 0.22, 0.74, 0.97)
+                if tot > 0 then
+                    GameTooltip:AddLine(string.format("Liquid (Wallet): %s (%.1f%%)", AM.Core.FormatGold(wv, true), wv / tot * 100), 0.22, 0.74, 0.97)
+                    GameTooltip:AddLine(string.format("Non-Liquid Total: %s (%.1f%%)", AM.Core.FormatGold(nl, true), nl / tot * 100), 0.96, 0.76, 0.38)
+                    GameTooltip:AddLine(string.format("  Bags & Bank: %s (%.1f%%)", AM.Core.FormatGold(av, true), av / tot * 100), 0.96, 0.62, 0.04)
+                    GameTooltip:AddLine(string.format("  Active AH Orders: %s (%.1f%%)", AM.Core.FormatGold(ov, true), ov / tot * 100), 0.70, 0.42, 0.86)
+                    GameTooltip:AddLine("Character Total: " .. AM.Core.FormatGold(tot, true), 0.88, 0.92, 0.96)
+                else
+                    GameTooltip:AddLine("No positive known value.", 0.58, 0.64, 0.72)
+                end
+                if d.uncertain and d.uncertain > 0 then
+                    GameTooltip:AddLine("Some bag/bank items lack market prices.", 1, 0.7, 0.3, true)
+                end
+                if d.ordersSkipped and d.ordersSkipped > 0 then
+                    GameTooltip:AddLine("Some saved AH records were omitted.", 1, 0.7, 0.3, true)
+                end
+            end, "ANCHOR_RIGHT")
+            panel._rows[i] = line
+        end
+        line._liqData = row
+        local classMark = CLASS_COLORS[row.classFile] and "" or " ?"
+        line._name:SetText(row.name .. classMark .. (row.pieAdjusted and " ~" or ""))
+        line._name:SetTextColor(row.pieColor[1], row.pieColor[2], row.pieColor[3])
+        local wv = math.max(0, row.wallet or 0)
+        local av = math.max(0, row.assets or 0)
+        local ov = math.max(0, row.orders or 0)
+        local tot = wv + av + ov
+        if tot > 0 then
+            local rw = wv / tot * rowBarW
+            local ra = av / tot * rowBarW
+            local ro = ov / tot * rowBarW
+            setSeg(line._wallet, line._bar, 0, rw)
+            setSeg(line._assets, line._bar, rw, ra)
+            setSeg(line._orders, line._bar, rw + ra, ro)
+            local lPct = wv / tot * 100
+            line._pct:SetText(string.format("%.0f%% Liq", lPct))
+            if lPct >= 50 then
+                line._pct:SetTextColor(0.22, 0.74, 0.97, 1)
+            else
+                line._pct:SetTextColor(0.96, 0.62, 0.04, 1)
+            end
+        else
+            line._wallet:Hide()
+            line._assets:Hide()
+            line._orders:Hide()
+            line._pct:SetText("--")
+            line._pct:SetTextColor(0.50, 0.58, 0.66, 1)
+        end
+        line:Show()
+    end
+    for i = #sorted + 1, #panel._rows do panel._rows[i]:Hide() end
+    panel._content:SetHeight(math.max(1, #sorted * 26))
+end
+
+local function createAssetsPiePopout(parent)
+    local f = CreateFrame("Frame", "AzerothMeteorologyAssetsPiePopout", parent, "BackdropTemplate")
+    f:SetSize(680, 500)
+    f:SetPoint("CENTER", UIParent, "CENTER")
+    f:SetFrameStrata("DIALOG")
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    if UISpecialFrames then
+        local registered = false
+        for _, name in ipairs(UISpecialFrames) do
+            if name == "AzerothMeteorologyAssetsPiePopout" then registered = true; break end
+        end
+        if not registered then table.insert(UISpecialFrames, "AzerothMeteorologyAssetsPiePopout") end
+    end
+    styleBox(f, COLORS.panel, COLORS.border)
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetFont(STANDARD_TEXT_FONT, 13, "OUTLINE")
+    title:SetText("Character wealth")
+    local close = makeButton(f, "Close", 58, 22, function() f:Hide() end)
+    close:SetPoint("TOPRIGHT", -8, -8)
+    f._wallet = createAssetPiePanel(f, "WALLET", 20)
+    f._assets = createAssetPiePanel(f, "BAGS & BANK", 350)
+    f._wealth = createWealthPanel(f)
+    f._liquidity = createLiquidityPanel(f)
+    f._mode = "PIES"
+    f._wealthMode = false
+    local function setPopoutMode(mode)
+        f._mode = mode
+        f._wealthMode = (mode == "WEALTH")
+        f._wallet:SetShown(mode == "PIES")
+        f._assets:SetShown(mode == "PIES")
+        f._wealth:SetShown(mode == "WEALTH")
+        f._liquidity:SetShown(mode == "LIQUIDITY")
+        f._pieModeBtn:SetActive(mode == "PIES")
+        f._wealthModeBtn:SetActive(mode == "WEALTH")
+        f._liquidityModeBtn:SetActive(mode == "LIQUIDITY")
+        UI.Refresh()
+    end
+    local liquidityBtn = makeButton(f, "LIQUIDITY", 78, 22, function()
+        setPopoutMode("LIQUIDITY")
+    end)
+    liquidityBtn:SetPoint("RIGHT", close, "LEFT", -5, 0)
+    f._liquidityModeBtn = liquidityBtn
+    local wealthBtn = makeButton(f, "WEALTH", 68, 22, function()
+        setPopoutMode("WEALTH")
+    end)
+    wealthBtn:SetPoint("RIGHT", liquidityBtn, "LEFT", -5, 0)
+    f._wealthModeBtn = wealthBtn
+    local pieBtn = makeButton(f, "PIES", 50, 22, function()
+        setPopoutMode("PIES")
+    end)
+    pieBtn:SetPoint("RIGHT", wealthBtn, "LEFT", -5, 0)
+    f._pieModeBtn = pieBtn
+    pieBtn:SetActive(true)
+    local note = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    note:SetPoint("BOTTOMLEFT", 12, 10)
+    note:SetPoint("BOTTOMRIGHT", -12, 10)
+    note:SetJustifyH("LEFT")
+    note:SetFont(STANDARD_TEXT_FONT, 9, "")
+    note:SetText("W = wallet, B = bag/bank, AH = saved auctions. AH is separate: live status unknown and may overlap bags.\n? unknown; ~ adjusted class color; * incomplete data. Snapshots may be stale and unaligned; tiny slices may not render.\nBags exclude bound, grey, ignored and utility items; orders may be sold, expired or missing.")
+    f:Hide()
+    return f
+end
+
 local function buildLedgerTab(parent)
     local p = CreateFrame("Frame", nil, parent, "BackdropTemplate")
     p:SetAllPoints(parent)
@@ -382,6 +1080,31 @@ local function buildAssetsTab(parent)
         lines = { "Filter your empire inventory by item name (e.g. 'iron') or character name (e.g. 'vaehl'). Press Esc to clear." },
     })
     p._searchBox = searchBox
+
+    local piBtn = makeButton(bar, "Pi", 30, 22, function()
+        if InCombatLockdown and InCombatLockdown() then
+            print("|cffff7777[Azeroth Meteorology]|r Character wealth is unavailable in combat.")
+            return
+        end
+        if not p._piePopout then p._piePopout = createAssetsPiePopout(p) end
+        if p._piePopout:IsShown() then
+            p._piePopout:Hide()
+        else
+            p._piePopout:Show()
+            UI.Refresh()
+        end
+    end)
+    piBtn:SetPoint("RIGHT", searchBox, "LEFT", -4, 0)
+    summary:SetPoint("RIGHT", piBtn, "LEFT", -6, 0)
+    summary:SetJustifyH("LEFT")
+    UI.AttachTooltip(piBtn, {
+        title = "Character wealth & liquidity",
+        lines = { "Compare wallets, bag/bank assets, stacked character wealth, and Liquid vs Non-Liquid ratios." },
+    })
+    p._piBtn = piBtn
+    p:SetScript("OnHide", function(self)
+        if self._piePopout then self._piePopout:Hide() end
+    end)
 
     -- 5 Net-Worth & DE Snipe Profit KPI cards
     local kpiStrip = CreateFrame("Frame", nil, p)
@@ -1051,6 +1774,32 @@ end
 local function refreshAssets(p)
     local list, grandTotal = AM.Ledger.GetAggregatedAssets()
     local nw = AM.Ledger.GetNetWorthBreakdown(grandTotal)
+    local hist = nw.history or {}
+    local filtered = hist
+    if assetsHorizon and assetsHorizon > 0 and #hist > 0 then
+        local cutoff = (math.floor(time() / 86400) - (assetsHorizon - 1)) * 86400
+        filtered = {}
+        for _, pt in ipairs(hist) do
+            if pt and (pt.t or 0) >= cutoff then
+                table.insert(filtered, pt)
+            end
+        end
+        if #filtered == 0 then filtered = { hist[#hist] } end
+    end
+    local hLbl = (assetsHorizon == 7 and "7D") or (assetsHorizon == 30 and "30D") or "ALL"
+
+    if p._piePopout and p._piePopout:IsShown() then
+        local rows, wallets, assets = AM.Ledger.GetCharacterAssetBreakdown(list)
+        assignPieColors(rows)
+        if p._piePopout._mode == "LIQUIDITY" then
+            updateLiquidityPanel(p._piePopout._liquidity, nw, rows, filtered, hLbl)
+        elseif p._piePopout._wealthMode then
+            updateWealthPanel(p._piePopout._wealth, rows)
+        else
+            updateAssetPiePanel(p._piePopout._wallet, rows, "wallet", wallets)
+            updateAssetPiePanel(p._piePopout._assets, rows, "assets", assets)
+        end
+    end
     p._summary:SetText(string.format("ACCOUNT EMPIRE NET WORTH: %s   |cff64748b(%d char%s · %d distinct items)|r",
         AM.Core.FormatGold(nw.total), nw.charCount, nw.charCount == 1 and "" or "s", #list))
     if p._kpis then
@@ -1091,19 +1840,6 @@ local function refreshAssets(p)
         for d, b in pairs(p._hBtns) do b:SetActive(d == assetsHorizon) end
     end
     if p._chart then
-        local hist = nw.history or {}
-        local filtered = hist
-        if assetsHorizon and assetsHorizon > 0 and #hist > 0 then
-            local cutoff = (math.floor(time() / 86400) - (assetsHorizon - 1)) * 86400
-            filtered = {}
-            for _, pt in ipairs(hist) do
-                if pt and (pt.t or 0) >= cutoff then
-                    table.insert(filtered, pt)
-                end
-            end
-            if #filtered == 0 then filtered = { hist[#hist] } end
-        end
-        local hLbl = (assetsHorizon == 7 and "7D") or (assetsHorizon == 30 and "30D") or "ALL"
         p._chart:SetNetWorth(filtered, hLbl)
     end
 
