@@ -9,9 +9,18 @@ local state = UI.State
 local bagPicker = nil
 local essentialsTargetChar = nil   -- nil = current player, or snapshotted alt name
 local flipperAirGap = false
-local flipperMatsOnly = true
 local flipperFloodOnly = true
 local flipperCacheKey = nil
+
+local function getFlipperPool()
+    local p = AM.settings and AM.settings.flipperPool
+    if p == "GATHER" or p == "MATS" or p == "ALL" then return p end
+    return "MATS"
+end
+
+local function setFlipperPool(pool)
+    if AM.settings then AM.settings.flipperPool = pool end
+end
 local deSnipeMinRoi = 10
 local deSnipeIncludeVendor = true
 local deSnipeTargetMat = nil       -- nil = All DE/Vendor profit snipes, or mat itemID (e.g. 11083 Soul Dust)
@@ -573,8 +582,19 @@ local function buildMarketTab(parent)
             "Buy the cheap pocket and relist just under the wall — no long wait for a market rebound!",
         },
     }, "ANCHOR_RIGHT")
-    local flipMatsBtn = makeButton(flipRow, "MATS", 42, 20, function()
-        flipperMatsOnly = not flipperMatsOnly
+    local flipMatsBtn = makeButton(flipRow, "MATS", 50, 20, function()
+        local cur = getFlipperPool()
+        if flipperAirGap then
+            setFlipperPool(cur == "GATHER" and "MATS" or "GATHER")
+        else
+            if cur == "MATS" then
+                setFlipperPool("GATHER")
+            elseif cur == "GATHER" then
+                setFlipperPool("ALL")
+            else
+                setFlipperPool("MATS")
+            end
+        end
         state.flipperCache = nil
         if p._wlScroll and p._wlScroll.SetVerticalScroll then p._wlScroll:SetVerticalScroll(0) end
         UI.Refresh()
@@ -582,8 +602,13 @@ local function buildMarketTab(parent)
     flipMatsBtn:SetPoint("LEFT", flipGapBtn, "RIGHT", 3, 0)
     flipMatsBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
     UI.AttachTooltip(flipMatsBtn, {
-        title = "Materials & Consumables Only",
-        lines = { "Focuses on fast-selling ores, herbs, cloth, leather, and potions (hides slow BoE gear)." },
+        title = "Flip Commodity Pool (Click to Cycle)",
+        lines = {
+            "GATHER: Only Ore/Bars/Stone, Herbs, Cloth & Skins/Leather (pure gathering commodities).",
+            "MATS: All stackable trade goods & consumables (hides BoE gear).",
+            "ALL: Everything on the AH including BoE weapons & armor.",
+            "Saved across reloads — works in both FLIP and AIR GAP modes.",
+        },
     }, "ANCHOR_RIGHT")
     local flipFloodBtn = makeButton(flipRow, "FLOOD", 52, 20, function()
         flipperFloodOnly = not flipperFloodOnly
@@ -1683,14 +1708,20 @@ local function refreshMarket(p)
         end
         p._wlContent:SetHeight(math.max(1, #snipes * (rowH + 4)))
     elseif isFlipMode then
-        local cacheKey = tostring(flipperAirGap) .. "|" .. tostring(flipperMatsOnly) .. "|" .. tostring(flipperFloodOnly) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
+        local flipPool = getFlipperPool()
+        local isGather = (flipPool == "GATHER")
+        local cacheKey = tostring(flipperAirGap) .. "|" .. tostring(flipPool) .. "|" .. tostring(flipperFloodOnly) .. "|" .. tostring(AM.region and AM.region.lastFullScan or 0)
         if not state.flipperCache or flipperCacheKey ~= cacheKey then
             if flipperAirGap then
                 state.flipperCache = (AM.Stats and AM.Stats.GetCommodityAirGaps)
-                    and AM.Stats.GetCommodityAirGaps() or {}
+                    and AM.Stats.GetCommodityAirGaps({ gatherOnly = isGather }) or {}
             else
                 state.flipperCache = (AM.Stats and AM.Stats.GetFlipperOpportunities)
-                    and AM.Stats.GetFlipperOpportunities({ matsOnly = flipperMatsOnly, requireFlood = flipperFloodOnly }) or {}
+                    and AM.Stats.GetFlipperOpportunities({
+                        gatherOnly = isGather,
+                        matsOnly = (flipPool ~= "ALL"),
+                        requireFlood = flipperFloodOnly,
+                    }) or {}
             end
             flipperCacheKey = cacheKey
         end
@@ -1699,9 +1730,14 @@ local function refreshMarket(p)
             p._flipGapBtn:SetActive(flipperAirGap)
         end
         if p._flipMatsBtn then
-            p._flipMatsBtn:SetShown(not flipperAirGap)
-            p._flipMatsBtn._label:SetText(flipperMatsOnly and "MATS" or "ALL")
-            p._flipMatsBtn:SetActive(flipperMatsOnly)
+            p._flipMatsBtn:Show()
+            if flipperAirGap then
+                p._flipMatsBtn._label:SetText(isGather and "GATHER" or "TRADE")
+                p._flipMatsBtn:SetActive(isGather)
+            else
+                p._flipMatsBtn._label:SetText(flipPool)
+                p._flipMatsBtn:SetActive(flipPool ~= "ALL")
+            end
         end
         if p._flipFloodBtn then
             p._flipFloodBtn:SetShown(not flipperAirGap)
@@ -1719,9 +1755,13 @@ local function refreshMarket(p)
         end
         if p._flipFooter then
             if flipperAirGap then
-                p._flipFooter:SetText("Live price gaps (ignores history). Full AH to refresh.")
+                p._flipFooter:SetText(isGather
+                    and "Live gaps: Ore, Herbs, Cloth & Skins. Full AH to refresh."
+                    or "Live price gaps (ignores history). Full AH to refresh.")
             else
-                p._flipFooter:SetText("Sorted by net Flip ROI (after 5% cut). Click for chart.")
+                p._flipFooter:SetText(isGather
+                    and "Gathering only (Ore, Herbs, Cloth, Skins). Click for chart."
+                    or "Sorted by net Flip ROI (after 5% cut). Click for chart.")
             end
         end
 

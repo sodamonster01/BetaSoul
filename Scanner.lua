@@ -6,6 +6,7 @@ local Scanner = AM.Scanner
 local state = {
     ahOpen = false,
     scanning = false,
+    pausedForBuy = false,
     fullScanning = false,
     queue = {},
     index = 0,
@@ -15,6 +16,21 @@ local state = {
     timer = nil,
     statusText = "AH CLOSED",
 }
+local displayModeHooked = false
+
+local function isUserBuyingInAH()
+    if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return false end
+    if AuctionHouseFrame.CommoditiesBuyFrame and AuctionHouseFrame.CommoditiesBuyFrame:IsShown() then
+        return true
+    end
+    if AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.ItemBuyFrame:IsShown() then
+        return true
+    end
+    local dm = AuctionHouseFrameDisplayMode
+    if not dm then return false end
+    local mode = AuctionHouseFrame.GetDisplayMode and AuctionHouseFrame:GetDisplayMode()
+    return (mode == dm.CommoditiesBuy) or (mode == dm.ItemBuy)
+end
 
 local PACE_SECONDS = 0.35
 local TIMEOUT_SECONDS = 4.5
@@ -37,6 +53,7 @@ function Scanner.GetStatus()
     return {
         ahOpen = state.ahOpen,
         scanning = state.scanning,
+        pausedForBuy = state.pausedForBuy,
         fullScanning = state.fullScanning,
         index = state.index,
         total = #state.queue,
@@ -53,6 +70,7 @@ end
 local function finishScan(reason)
     cancelTimer()
     state.scanning = false
+    state.pausedForBuy = false
     state.currentID = nil
     state.awaitingBrowseFor = nil
     state.queue = {}
@@ -63,6 +81,50 @@ local function finishScan(reason)
         setStatus("IDLE · READY")
     else
         setStatus("AH CLOSED")
+    end
+end
+
+local function pauseScanForBuy()
+    if not state.scanning then return end
+    cancelTimer()
+    state.pausedForBuy = true
+    state.currentID = nil
+    state.awaitingBrowseFor = nil
+    setStatus("PAUSED (BUYING)")
+    -- Lightweight safety poll in case SetDisplayMode wasn't hookable on this client
+    state.timer = C_Timer.NewTimer(1.0, function()
+        if not state.ahOpen or not state.scanning then return end
+        if isUserBuyingInAH() then
+            pauseScanForBuy()
+        else
+            state.pausedForBuy = false
+            Scanner._sendNext()
+        end
+    end)
+end
+
+local function ensureDisplayModeHook()
+    if displayModeHooked then return end
+    if hooksecurefunc and AuctionHouseFrame and AuctionHouseFrame.SetDisplayMode then
+        displayModeHooked = true
+        hooksecurefunc(AuctionHouseFrame, "SetDisplayMode", function()
+            if not state.ahOpen or not state.scanning then return end
+            if isUserBuyingInAH() then
+                if not state.pausedForBuy then
+                    pauseScanForBuy()
+                end
+            elseif state.pausedForBuy then
+                cancelTimer()
+                state.pausedForBuy = false
+                state.timer = C_Timer.NewTimer(0.8, function()
+                    if state.ahOpen and state.scanning and not isUserBuyingInAH() then
+                        Scanner._sendNext()
+                    elseif state.ahOpen and state.scanning then
+                        pauseScanForBuy()
+                    end
+                end)
+            end
+        end)
     end
 end
 
@@ -328,6 +390,7 @@ end
 -- Fallback for random-suffix gear (e.g. "Defender Boots of the Owl / Eagle"):
 -- Queries Browse by exact item name and aggregates every matching itemID across all suffixes.
 local function sendBrowseFallback(itemID)
+    if isUserBuyingInAH() then return false end
     local wl = AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()
     local entry = wl and wl[itemID]
     local name = entry and entry.name
@@ -391,6 +454,11 @@ function Scanner._sendNext()
         finishScan()
         return
     end
+    if isUserBuyingInAH() then
+        pauseScanForBuy()
+        return
+    end
+    state.pausedForBuy = false
     if state.index > #state.queue then
         finishScan("SCAN COMPLETE (" .. #state.queue .. " tracked)")
         pcall(announceDealHits)
@@ -926,6 +994,7 @@ evFrame:RegisterEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
 evFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "AUCTION_HOUSE_SHOW" then
         state.ahOpen = true
+        ensureDisplayModeHook()
         for k in pairs(dealPinged) do dealPinged[k] = nil end
         setStatus("AH OPEN")
         if AM.settings and AM.settings.autoScanOnAH then
@@ -974,7 +1043,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
             end
             AM.Notify("ESSENTIALS_BUY_UPDATED")
         end
-        if state.scanning and itemID == state.currentID then
+        if state.scanning and (not state.pausedForBuy) and itemID == state.currentID then
             advanceQueue()
         end
 
@@ -986,7 +1055,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         if itemID and AM.region and (AM.Core.GetWatchlist()[itemID] or (state.scanning and itemID == state.currentID)) then
             found = processItemResults(itemKey)
         end
-        if state.scanning and itemID == state.currentID then
+        if state.scanning and (not state.pausedForBuy) and itemID == state.currentID then
             if not found and sendBrowseFallback(itemID) then
                 -- Wait for AUCTION_HOUSE_BROWSE_RESULTS_UPDATED (guarded by existing timeout)
                 return
@@ -996,7 +1065,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
 
     elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then
         probeCall("ObserveBrowse")
-        if state.scanning and state.awaitingBrowseFor then
+        if state.scanning and (not state.pausedForBuy) and state.awaitingBrowseFor then
             processBrowseFallback(state.awaitingBrowseFor)
             advanceQueue()
         end
@@ -1008,14 +1077,14 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         end
 
     elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
-        if state.scanning and state.currentID and not state.retried then
+        if state.scanning and (not state.pausedForBuy) and state.currentID and not state.retried then
             state.retried = true
             cancelTimer()
             state.timer = C_Timer.NewTimer(1.0, function() Scanner._sendNext() end)
         end
 
     elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
-        if state.scanning and not state.timer then
+        if state.scanning and (not state.pausedForBuy) and (not state.timer) and (not isUserBuyingInAH()) then
             Scanner._sendNext()
         end
     end

@@ -2,7 +2,7 @@
 ## Title: Azeroth Meteorology
 ## Notes: EVE-style local macro-economy observatory, All-Professions Craft Profit + Top Crafts drawer, Owned-Across-Alts tracking, Stash Cash-Out signals, Mob & Node EV, World Map Nodes, DE Snipe, Farm G/hr, Gear Finder, Tooltips, Sell terminal, Logistics, Analytics, Ledger & Orders for WoW: Forever.
 ## Author: Vaehl & Vane (Gemini)
-## Version: 2.10.1
+## Version: 2.10.2
 ## SavedVariables: AzerothMeteorologyDB
 ## X-Curse-Project-ID: 1845230
 

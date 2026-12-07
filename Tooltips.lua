@@ -35,7 +35,17 @@ local function appendMarketLines(tooltip, itemID)
     local smeltBasis = (not basis) and (AM.Ledger and AM.Ledger.GetSmeltCostBasis) and AM.Ledger.GetSmeltCostBasis(itemID, itemName) or nil
     local de = (AM.Stats and AM.Stats.GetDisenchantValue) and AM.Stats.GetDisenchantValue(itemID) or nil
     local owned = (AM.Ledger and AM.Ledger.GetOwnedSummary) and AM.Ledger.GetOwnedSummary(itemID) or nil
-    if (not sum or (not sum.min and not sum.median)) and (not basis) and (not sale) and (not smeltBasis) and (not de) and (not owned) then return end
+    local hasData = (sum and (sum.min or sum.median)) or basis or sale or smeltBasis or de or owned
+    if not hasData then
+        tooltip:AddLine(" ")
+        tooltip:AddDoubleLine(
+            "Azeroth Meteorology",
+            "Item ID: " .. tostring(itemID),
+            0.22, 0.74, 0.97,
+            0.58, 0.64, 0.72
+        )
+        return
+    end
     sum = sum or {}
 
     tooltip:AddLine(" ")
@@ -64,10 +74,11 @@ local function appendMarketLines(tooltip, itemID)
         end
     end
 
+    local headerLeft = "Azeroth Meteorology  |cff94a3b8ID " .. tostring(itemID) .. "|r"
     if rightBadge ~= "" then
-        tooltip:AddDoubleLine("Azeroth Meteorology", rightBadge, 0.22, 0.74, 0.97, rR, rG, rB)
+        tooltip:AddDoubleLine(headerLeft, rightBadge, 0.22, 0.74, 0.97, rR, rG, rB)
     else
-        tooltip:AddLine("Azeroth Meteorology", 0.22, 0.74, 0.97)
+        tooltip:AddLine(headerLeft, 0.22, 0.74, 0.97)
     end
 
     if sum.min then

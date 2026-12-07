@@ -965,6 +965,37 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
     }
 end
 
+-- Gathering commodities (Trade Goods classID=7): Cloth(5), Leather/Skins(6), Metal/Ore/Stone(7), Herb(9)
+local GATHER_SUBCLASSES = {
+    [5] = true,
+    [6] = true,
+    [7] = true,
+    [9] = true,
+}
+
+local function getItemClassSub(itemID)
+    local classID, subClassID = nil, nil
+    if C_Item and C_Item.GetItemInfoInstant then
+        _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
+    elseif GetItemInfoInstant then
+        _, _, _, _, _, classID, subClassID = GetItemInfoInstant(itemID)
+    end
+    if (classID == nil or subClassID == nil) and AM.db and type(AM.db.itemCache) == "table" then
+        local c = AM.db.itemCache[itemID]
+        if type(c) == "table" then
+            if classID == nil then classID = c.cl end
+            if subClassID == nil then subClassID = c.sc end
+        end
+    end
+    return classID, subClassID
+end
+
+function Stats.IsGatheringCommodity(itemID)
+    if type(itemID) ~= "number" or itemID <= 0 then return false end
+    local classID, subClassID = getItemClassSub(itemID)
+    return (classID == 7 and GATHER_SUBCLASSES[subClassID] == true)
+end
+
 -- =========================================================================
 -- MARKET FLIPPER (Deep-Book Overflooded Mean-Reversion Deal Finder)
 -- 1) Real market book depth (multi-listing, real volume, anti-1-off-bait guard)
@@ -977,6 +1008,7 @@ function Stats.GetFlipperOpportunities(opts)
         return out
     end
     opts = opts or {}
+    local gatherOnly     = (opts.gatherOnly == true)
     local matsOnly       = (opts.matsOnly ~= false)
     local requireFlood   = (opts.requireFlood ~= false)
     local minDiscountPct = opts.minDiscountPct or -15
@@ -993,15 +1025,21 @@ function Stats.GetFlipperOpportunities(opts)
             local qty = rec.qty or 0
             local listings = rec.listings or 0
             if cur >= 30 and qty >= minQty and listings >= minListings then
-                -- Optional commodity/mats filter (excludes non-stackable skill-up armor/weapons)
+                -- Optional pool filter:
+                -- gatherOnly = strictly Ore/Bars/Stone, Herbs, Cloth, Skins/Leather (classID=7, sc=5/6/7/9)
+                -- matsOnly   = broad stackable mats & consumables (excludes armor/weapons & non-stackables)
                 local passMats = true
-                if matsOnly then
-                    local classID = nil
-                    if C_Item and C_Item.GetItemInfoInstant then
-                        _, _, _, _, _, classID = C_Item.GetItemInfoInstant(itemID)
-                    elseif GetItemInfoInstant then
-                        _, _, _, _, _, classID = GetItemInfoInstant(itemID)
+                if gatherOnly then
+                    if not Stats.IsGatheringCommodity(itemID) then
+                        passMats = false
+                    elseif qty <= listings then
+                        local _, _, _, _, _, _, _, maxStack = AM.Core.GetItemInfo(itemID)
+                        if type(maxStack) == "number" and maxStack <= 1 then
+                            passMats = false
+                        end
                     end
+                elseif matsOnly then
+                    local classID = getItemClassSub(itemID)
                     if classID == 2 or classID == 4 then
                         passMats = false
                     elseif qty <= listings then
@@ -1158,6 +1196,7 @@ function Stats.GetCommodityAirGaps(opts)
         return out
     end
     opts = opts or {}
+    local gatherOnly    = (opts.gatherOnly == true)
     local minWallProfit = opts.minWallProfit or 100
     local rl = AM.region.realmLatest
     local now = time()
@@ -1165,13 +1204,8 @@ function Stats.GetCommodityAirGaps(opts)
     for itemID, rec in pairs(rl) do
         local gap = (type(itemID) == "number" and type(rec) == "table") and rec.gap or nil
         if type(gap) == "table" and (gap.sq or 0) > 0 and (gap.sc or 0) > 0 and (gap.wp or 0) >= minWallProfit then
-            local classID, subClassID = nil, nil
-            if C_Item and C_Item.GetItemInfoInstant then
-                _, _, _, _, _, classID, subClassID = C_Item.GetItemInfoInstant(itemID)
-            elseif GetItemInfoInstant then
-                _, _, _, _, _, classID, subClassID = GetItemInfoInstant(itemID)
-            end
-            if classID == 7 then
+            local classID, subClassID = getItemClassSub(itemID)
+            if classID == 7 and ((not gatherOnly) or GATHER_SUBCLASSES[subClassID] == true) then
                 local name, _, quality, _, _, _, _, maxStack, _, ic = AM.Core.GetItemInfo(itemID)
                 if (not maxStack) or maxStack > 1 then
                     local wallRoiPct = (gap.wp / gap.sc) * 100

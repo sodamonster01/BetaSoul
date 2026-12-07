@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.10.1"
+AM.VERSION = "2.10.2"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -270,6 +270,9 @@ function Core.InitDB()
     if type(s.bankAlt) ~= "string" then s.bankAlt = "" end
     if s.keepOwnProfMats == nil then s.keepOwnProfMats = true end
     if type(s.nodeMapMode) ~= "string" then s.nodeMapMode = "ALL" end
+    if s.flipperPool ~= "GATHER" and s.flipperPool ~= "MATS" and s.flipperPool ~= "ALL" then
+        s.flipperPool = "MATS"
+    end
     if s.showMinimap == nil then s.showMinimap = true end
     if type(s.minimapAngle) ~= "number" then s.minimapAngle = 115 end
     -- Breaker Panel module switches: existing features default ON; opt-in features default OFF.
