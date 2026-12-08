@@ -222,6 +222,7 @@ function Ledger.RecordPurchaseBasis(itemID, itemName, qty, totalPaid, ts, openOn
         if type(rec) ~= "table" then
             rec = {
                 lastUnit = unit,
+                lastQty = qty,
                 totalPaid = totalPaid,
                 totalQty = qty,
                 avgUnit = unit,
@@ -233,6 +234,7 @@ function Ledger.RecordPurchaseBasis(itemID, itemName, qty, totalPaid, ts, openOn
         else
             if not openOnly then
                 rec.lastUnit = unit
+                rec.lastQty = qty
                 rec.totalPaid = (rec.totalPaid or 0) + totalPaid
                 rec.totalQty = (rec.totalQty or 0) + qty
                 rec.avgUnit = math.floor((rec.totalPaid / math.max(1, rec.totalQty)) + 0.5)

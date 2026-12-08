@@ -213,6 +213,53 @@ local function appendMarketLines(tooltip, itemID)
             else
                 tooltip:AddLine(leftLbl, 0.75, 0.82, 0.90)
             end
+
+            -- Last Recorded Buy (shows marginal flip cost vs all-time average & live AH)
+            local lastUnit = tonumber(basis.lastUnit) or 0
+            if totQ > 1 and lastUnit > 0 then
+                local lastQty = tonumber(basis.lastQty) or 0
+                local lastT = tonumber(basis.lastT) or 0
+                local metaParts = {}
+                if lastQty > 0 then
+                    table.insert(metaParts, "x" .. AM.Core.FormatQty(lastQty))
+                end
+                if lastT > 0 then
+                    local age = math.max(0, time() - lastT)
+                    if age < 3600 then
+                        table.insert(metaParts, string.format("%dm ago", math.max(1, math.floor(age / 60))))
+                    elseif age < 172800 then
+                        table.insert(metaParts, string.format("%dh ago", math.floor(age / 3600)))
+                    else
+                        table.insert(metaParts, string.format("%dd ago", math.floor(age / 86400)))
+                    end
+                end
+                local metaStr = (#metaParts > 0) and (" (" .. table.concat(metaParts, " · ") .. ")") or ""
+                local leftLast = "  Last Buy: " .. AM.Core.FormatGoldColored(lastUnit) .. metaStr
+
+                if sum.min and sum.min > 0 then
+                    local lDiff = sum.min - lastUnit
+                    local lPct = (lDiff / lastUnit) * 100
+                    local lSign = lDiff >= 0 and "+" or ""
+                    local lR, lG, lB = (lDiff >= 0) and 0.20 or 0.96, (lDiff >= 0) and 0.83 or 0.36, (lDiff >= 0) and 0.60 or 0.36
+                    tooltip:AddDoubleLine(
+                        leftLast,
+                        string.format("%s%s (%+.0f%% vs AH)", lSign, AM.Core.FormatGold(lDiff, true), lPct),
+                        0.68, 0.76, 0.86,
+                        lR, lG, lB
+                    )
+                elseif avgBuy > 0 and lastUnit ~= avgBuy then
+                    local aPct = ((lastUnit - avgBuy) / avgBuy) * 100
+                    local aR, aG, aB = (aPct <= 0) and 0.20 or 0.96, (aPct <= 0) and 0.83 or 0.62, (aPct <= 0) and 0.60 or 0.04
+                    tooltip:AddDoubleLine(
+                        leftLast,
+                        string.format("%+.0f%% vs avg", aPct),
+                        0.68, 0.76, 0.86,
+                        aR, aG, aB
+                    )
+                else
+                    tooltip:AddLine(leftLast, 0.68, 0.76, 0.86)
+                end
+            end
         end
     end
 

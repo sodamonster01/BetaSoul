@@ -836,6 +836,12 @@ local function buildMarketTab(parent)
     itemIcon:SetSize(32, 32)
     itemIcon:SetPoint("TOPLEFT", 12, -10)
     p._itemIcon = itemIcon
+    local itemIconHit = CreateFrame("Frame", nil, main)
+    itemIconHit:SetAllPoints(itemIcon)
+    itemIconHit:EnableMouse(true)
+    itemIconHit:SetScript("OnEnter", UI.ShowItemTooltip)
+    itemIconHit:SetScript("OnLeave", UI.HideTooltip)
+    p._itemIconHit = itemIconHit
 
     local itemTitle = main:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     itemTitle:SetPoint("TOPLEFT", itemIcon, "TOPRIGHT", 10, 0)
@@ -2044,6 +2050,8 @@ local function refreshMarket(p)
                 r._find._label:SetFont(STANDARD_TEXT_FONT, 8, "")
                 r._panel = p
                 r:SetScript("OnClick", onMarketInspectClick)
+                r:SetScript("OnEnter", UI.ShowItemTooltip)
+                r:SetScript("OnLeave", UI.HideTooltip)
                 r._del:SetScript("OnClick", onMarketWatchDelClick)
                 p._wlRows[i] = r
             end
@@ -2069,6 +2077,7 @@ local function refreshMarket(p)
             r._badge:SetTextColor(bc[1], bc[2], bc[3], 1)
             r._badge:SetText(bTxt)
             r._itemID = entry.id
+            r._tooltipItemID = entry.id
             r._del._itemID = entry.id
             r._find._itemID = entry.id
             r._find._itemName = entry.name
@@ -2085,6 +2094,7 @@ local function refreshMarket(p)
 
     if isIndex then
         p._selectedItemName = nil
+        if p._itemIconHit then p._itemIconHit._tooltipItemID = nil end
         p._itemIcon:SetTexture(133784)
         p._itemTitle:SetText("Gathering Basket Index (Base 100)")
         p._itemSub:SetText(an.current and string.format("Index: %.1f  ·  %d composite points  ·  Trimmed equal-weight watchlist", an.current, an.nTotal) or "Track items & scan AH to build your basket index")
@@ -2112,6 +2122,7 @@ local function refreshMarket(p)
         end
         local dispName = (entry and entry.name) or (essItem and essItem.name) or (flipItem and flipItem.name) or (deItem and deItem.name) or cName or ("Item #" .. tostring(state.selectedKey))
         p._selectedItemName = dispName
+        if p._itemIconHit then p._itemIconHit._tooltipItemID = state.selectedKey end
         p._itemIcon:SetTexture((entry and entry.icon) or (essItem and essItem.icon) or (flipItem and flipItem.icon) or (deItem and deItem.icon) or cIcon or AM.Core.GetItemIcon(state.selectedKey))
         p._itemTitle:SetText(dispName)
         local curStr = an.current and AM.Core.FormatGold(an.current) or "--"
