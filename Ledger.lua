@@ -665,7 +665,7 @@ resolveItemMetaByName = function(name)
     return nil, 134400
 end
 
--- Aggregate forfeited AH deposits & boomerang return counts per item (powers LEDGER -> BOOMERANGS)
+-- Aggregate forfeited AH deposits & boomerang return counts per item + daily Flip Profit vs Deposits Lost series (powers LEDGER -> BOOMERANGS)
 function Ledger.GetLostDepositsReport(horizonDays, charFilter, sortBy)
     local out = {
         items = {},
@@ -676,60 +676,127 @@ function Ledger.GetLostDepositsReport(horizonDays, charFilter, sortBy)
         avgPerReturn = 0,
         hasEstimated = false,
         worstItem = nil,
+        totalFlipProfit = 0,
+        flipCount = 0,
+        netAfterDeposits = 0,
+        depositDragPct = nil,
+        dailyBuckets = {},
     }
-    if not AM.region or not AM.region.ledger or type(AM.region.ledger.lostDeposits) ~= "table" then
+    if not AM.region or not AM.region.ledger then
         return out
     end
     local cutoff = (horizonDays and horizonDays > 0) and (time() - horizonDays * 86400) or 0
     local byKey = {}
-
-    for _, ev in ipairs(AM.region.ledger.lostDeposits) do
-        if type(ev) == "table" and (ev.t or 0) >= cutoff
-            and (not charFilter or charFilter == "ALL" or ev.char == charFilter) then
-            local name = ev.item or "Unknown Item"
-            local key = name:lower()
-            local r = byKey[key]
-            if not r then
-                local rid = tonumber(ev.itemID)
-                local ric = rid and (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(rid)) or nil
-                r = {
-                    key = key,
-                    name = name,
-                    itemID = rid,
-                    icon = ric,
-                    count = 0,
-                    expiredCount = 0,
-                    cancelledCount = 0,
-                    totalQty = 0,
-                    totalDeposit = 0,
-                    exactCount = 0,
-                    hasEstimated = false,
-                    lastT = 0,
-                }
-                byKey[key] = r
-            end
-            if not r.itemID and tonumber(ev.itemID) then r.itemID = tonumber(ev.itemID) end
-            r.count = r.count + 1
-            if ev.kind == "CANCELLED" then
-                r.cancelledCount = r.cancelledCount + 1
-                out.cancelledCount = out.cancelledCount + 1
-            else
-                r.expiredCount = r.expiredCount + 1
-                out.expiredCount = out.expiredCount + 1
-            end
-            r.totalQty = r.totalQty + math.max(1, tonumber(ev.qty) or 1)
-            local dep = tonumber(ev.deposit) or 0
-            r.totalDeposit = r.totalDeposit + dep
-            if ev.estimated then
-                r.hasEstimated = true
-                out.hasEstimated = true
-            else
-                r.exactCount = r.exactCount + 1
-            end
-            if (ev.t or 0) > r.lastT then r.lastT = ev.t or 0 end
-            out.totalLost = out.totalLost + dep
-            out.totalCount = out.totalCount + 1
+    local byDay = {}
+    local function ensureDay(ts)
+        local dayKey = math.floor((tonumber(ts) or 0) / 86400) * 86400
+        local bk = byDay[dayKey]
+        if not bk then
+            bk = {
+                t = dayKey,
+                flipProfit = 0,
+                flipCount = 0,
+                depositsLost = 0,
+                boomerangs = 0,
+                dayNet = 0,
+                cumFlip = 0,
+                cumLost = 0,
+                cumNet = 0,
+            }
+            byDay[dayKey] = bk
         end
+        return bk
+    end
+
+    if type(AM.region.ledger.lostDeposits) == "table" then
+        for _, ev in ipairs(AM.region.ledger.lostDeposits) do
+            if type(ev) == "table" and (ev.t or 0) >= cutoff
+                and (not charFilter or charFilter == "ALL" or ev.char == charFilter) then
+                local name = ev.item or "Unknown Item"
+                local key = name:lower()
+                local r = byKey[key]
+                if not r then
+                    local rid = tonumber(ev.itemID)
+                    local ric = rid and (AM.Core and AM.Core.GetItemIcon and AM.Core.GetItemIcon(rid)) or nil
+                    r = {
+                        key = key,
+                        name = name,
+                        itemID = rid,
+                        icon = ric,
+                        count = 0,
+                        expiredCount = 0,
+                        cancelledCount = 0,
+                        totalQty = 0,
+                        totalDeposit = 0,
+                        exactCount = 0,
+                        hasEstimated = false,
+                        lastT = 0,
+                    }
+                    byKey[key] = r
+                end
+                if not r.itemID and tonumber(ev.itemID) then r.itemID = tonumber(ev.itemID) end
+                r.count = r.count + 1
+                if ev.kind == "CANCELLED" then
+                    r.cancelledCount = r.cancelledCount + 1
+                    out.cancelledCount = out.cancelledCount + 1
+                else
+                    r.expiredCount = r.expiredCount + 1
+                    out.expiredCount = out.expiredCount + 1
+                end
+                r.totalQty = r.totalQty + math.max(1, tonumber(ev.qty) or 1)
+                local dep = tonumber(ev.deposit) or 0
+                r.totalDeposit = r.totalDeposit + dep
+                if ev.estimated then
+                    r.hasEstimated = true
+                    out.hasEstimated = true
+                else
+                    r.exactCount = r.exactCount + 1
+                end
+                if (ev.t or 0) > r.lastT then r.lastT = ev.t or 0 end
+                out.totalLost = out.totalLost + dep
+                out.totalCount = out.totalCount + 1
+
+                if (ev.t or 0) > 0 then
+                    local bk = ensureDay(ev.t)
+                    bk.depositsLost = bk.depositsLost + dep
+                    bk.boomerangs = bk.boomerangs + 1
+                end
+            end
+        end
+    end
+
+    if type(AM.region.ledger.txs) == "table" then
+        for _, tx in ipairs(AM.region.ledger.txs) do
+            if type(tx) == "table" and tx.kind == "SALE" and tx.realizedProfit ~= nil
+                and (tx.t or 0) >= cutoff and (tx.t or 0) > 0
+                and (not charFilter or charFilter == "ALL" or tx.char == charFilter) then
+                local prof = tonumber(tx.realizedProfit) or 0
+                out.totalFlipProfit = out.totalFlipProfit + prof
+                out.flipCount = out.flipCount + 1
+                local bk = ensureDay(tx.t)
+                bk.flipProfit = bk.flipProfit + prof
+                bk.flipCount = bk.flipCount + 1
+            end
+        end
+    end
+
+    local dayKeys = {}
+    for dk in pairs(byDay) do table.insert(dayKeys, dk) end
+    table.sort(dayKeys)
+    local runFlip, runLost = 0, 0
+    for _, dk in ipairs(dayKeys) do
+        local bk = byDay[dk]
+        bk.dayNet = bk.flipProfit - bk.depositsLost
+        runFlip = runFlip + bk.flipProfit
+        runLost = runLost + bk.depositsLost
+        bk.cumFlip = runFlip
+        bk.cumLost = runLost
+        bk.cumNet = runFlip - runLost
+        table.insert(out.dailyBuckets, bk)
+    end
+    out.netAfterDeposits = out.totalFlipProfit - out.totalLost
+    if out.totalFlipProfit > 0 then
+        out.depositDragPct = (out.totalLost / out.totalFlipProfit) * 100
     end
 
     for _, r in pairs(byKey) do

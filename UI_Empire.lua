@@ -1292,8 +1292,7 @@ local function onTradeRowClick(self)
     local it = self._tradeData
     if it and it.itemID then
         state.selectedKey = it.itemID
-        state.activeTab = "MARKET"
-        UI.Refresh()
+        if UI.NavigateToTab then UI.NavigateToTab("MARKET") else state.activeTab = "MARKET"; UI.Refresh() end
     end
 end
 
@@ -1337,8 +1336,7 @@ local function onBoomRowClick(self)
     local it = self._boomData
     if it and it.itemID then
         state.selectedKey = it.itemID
-        state.activeTab = "MARKET"
-        UI.Refresh()
+        if UI.NavigateToTab then UI.NavigateToTab("MARKET") else state.activeTab = "MARKET"; UI.Refresh() end
     end
 end
 
@@ -1429,14 +1427,17 @@ local function refreshLedger(p)
             p._trdSortBtn._label:SetText(ledgerBoomSort)
             p._trdSortBtn:SetActive(true)
         end
-        p._chart:Hide()
-        p._scroll:ClearAllPoints()
-        p._scroll:SetPoint("TOPLEFT", p._kpiStrip, "BOTTOMLEFT", 0, -8)
-        p._scroll:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -28, 8)
-
         local rep = (AM.Ledger and AM.Ledger.GetLostDepositsReport)
             and AM.Ledger.GetLostDepositsReport(ledgerHorizon, ledgerCharFilter, ledgerBoomSort)
-            or { items = {}, totalLost = 0, totalCount = 0, expiredCount = 0, cancelledCount = 0, avgPerReturn = 0 }
+            or { items = {}, dailyBuckets = {}, totalLost = 0, totalCount = 0, expiredCount = 0, cancelledCount = 0, avgPerReturn = 0, totalFlipProfit = 0 }
+
+        p._chart:Show()
+        p._scroll:ClearAllPoints()
+        p._scroll:SetPoint("TOPLEFT", p._chart, "BOTTOMLEFT", 0, -8)
+        p._scroll:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -28, 8)
+        if p._chart.SetBoomerangVsFlip then
+            p._chart:SetBoomerangVsFlip(rep.dailyBuckets or {}, rep)
+        end
 
         p._kpis[1]._title:SetText("DEPOSITS LOST")
         p._kpis[1]._val:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)

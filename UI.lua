@@ -21,6 +21,112 @@ UI.State = {
 }
 local state = UI.State
 
+-- Canonical main terminal tabs & Modular Experience Presets (LITE / STANDARD / ADVANCED)
+local TAB_DEFS = {
+    { key = "MARKET",    label = "MARKET",    title = "Market Charts, Watchlist & Deals",
+      desc = "Track item price history, Tides/Depth charts, restock essentials, Flips, and DE snipes." },
+    { key = "SELL",      label = "SELL",      title = "Safe One-Click Bag Selling",
+      desc = "List sellable items with safety guards, track Active Flips, Cash Out spikes, and Craft Arb." },
+    { key = "GEAR",      label = "GEAR",      title = "AH Gear Upgrade Finder",
+      desc = "Audits your equipped gear (or any alt's) and finds cheap AH upgrades ranked by stats and value." },
+    { key = "ANALYTICS", label = "ANALYTICS", title = "Realm Economy Explorer",
+      desc = "Browse the entire realm's AH by category, market cap, supply volume, and biggest price movers." },
+    { key = "LEDGER",    label = "LEDGER",    title = "Sales, Flips, Boomerangs & Farm Log",
+      desc = "Track account-wide AH cashflow, flip margins, deposits lost, Mob EV, and timed farm sessions." },
+    { key = "ASSETS",    label = "ASSETS",    title = "Account Net Worth & Inventory",
+      desc = "Total empire net worth across all characters (wallet + bags + banks + active AH orders) and DE profit." },
+    { key = "ORDERS",    label = "ORDERS",    title = "Active Auction Monitor",
+      desc = "See all your active auctions across characters and spot which listings are TOP or UNDERCUT." },
+    { key = "KEEPERS",   label = "KEEPERS",   title = "Protected Item Vault",
+      desc = "Lock items you never want sold, auto-mailed, or alerted on (gear, tools, leveling mats)." },
+}
+UI.TAB_DEFS = TAB_DEFS
+
+local PRESET_TABS = {
+    LITE     = { MARKET = true, SELL = true, ORDERS = true },
+    STANDARD = { MARKET = true, SELL = true, GEAR = true, LEDGER = true, ASSETS = true, ORDERS = true },
+    ADVANCED = { MARKET = true, SELL = true, GEAR = true, ANALYTICS = true, LEDGER = true, ASSETS = true, ORDERS = true, KEEPERS = true },
+}
+UI.PRESET_TABS = PRESET_TABS
+
+function UI.IsTabVisible(key)
+    if not key then return false end
+    local hidden = AM.settings and AM.settings.hiddenTabs
+    if type(hidden) == "table" and hidden[key] == true then
+        return false
+    end
+    return true
+end
+
+function UI.GetVisibleTabs()
+    local out = {}
+    for _, td in ipairs(TAB_DEFS) do
+        if UI.IsTabVisible(td.key) then
+            table.insert(out, td.key)
+        end
+    end
+    if #out == 0 then
+        -- Safety rail: never allow 0 visible tabs even if SavedVariables were manually edited
+        if AM.settings and type(AM.settings.hiddenTabs) == "table" then
+            AM.settings.hiddenTabs["MARKET"] = nil
+        end
+        table.insert(out, "MARKET")
+    end
+    return out
+end
+
+function UI.GetActivePreset()
+    for _, pName in ipairs({ "LITE", "STANDARD", "ADVANCED" }) do
+        local spec = PRESET_TABS[pName]
+        local match = true
+        for _, td in ipairs(TAB_DEFS) do
+            if UI.IsTabVisible(td.key) ~= (spec[td.key] == true) then
+                match = false
+                break
+            end
+        end
+        if match then return pName end
+    end
+    return "CUSTOM"
+end
+
+local function layoutTabBar(f)
+    if not f or not f._tabBtns or not f._tabBar then return end
+    local prevT = nil
+    for _, td in ipairs(TAB_DEFS) do
+        local tb = f._tabBtns[td.key]
+        if tb then
+            if UI.IsTabVisible(td.key) then
+                tb:ClearAllPoints()
+                if not prevT then
+                    tb:SetPoint("LEFT", f._tabBar, "LEFT", 0, 0)
+                else
+                    tb:SetPoint("LEFT", prevT, "RIGHT", 4, 0)
+                end
+                tb:Show()
+                prevT = tb
+            else
+                tb:Hide()
+            end
+        end
+    end
+end
+
+local function layoutWelcomeBanner(f)
+    if not f or not f._body or not f._tabBar then return end
+    local show = AM.settings and (AM.settings.presetWelcomeSeen == false)
+    if f._welcomeBar then
+        f._welcomeBar:SetShown(show)
+    end
+    f._body:ClearAllPoints()
+    if show and f._welcomeBar then
+        f._body:SetPoint("TOPLEFT", f._welcomeBar, "BOTTOMLEFT", 0, -6)
+    else
+        f._body:SetPoint("TOPLEFT", f._tabBar, "BOTTOMLEFT", 0, -6)
+    end
+    f._body:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 8)
+end
+
 -- Tab registry populated by UI_Market.lua, UI_Trade.lua, UI_Empire.lua, UI_Gear.lua
 UI.Tabs = {}
 function UI.RegisterTab(key, buildFn, refreshFn)
@@ -476,58 +582,95 @@ local function createMainFrame()
     tabBar:SetHeight(24)
     tabBar:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 8, -6)
     tabBar:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", -8, -6)
+    f._tabBar = tabBar
 
-    local tabDefs = {
-        { "MARKET",    "MARKET",    "Market Charts, Watchlist & Deals",
-            "Track item price history, restock consumables, hunt underpriced Flips, and spot Disenchant/Vendor snipes." },
-        { "SELL",      "SELL",      "Safe One-Click Bag Selling",
-            "Lists sellable items from your bags with Floor, Bait, Vendor, and Disenchant safety guards." },
-        { "GEAR",      "GEAR",      "AH Gear Upgrade Finder",
-            "Audits your equipped gear (or any alt's) and finds cheap AH upgrades ranked by stats and value." },
-        { "ANALYTICS", "ANALYTICS", "Realm Economy Explorer",
-            "Browse the entire realm's AH by category, market cap, supply volume, and biggest price movers." },
-        { "LEDGER",    "LEDGER",    "Sales, Flips, Mob EV & Farm Log",
-            "Track account-wide AH cashflow, your personal flip margins, gold/kill per mob, and timed farm sessions." },
-        { "ASSETS",    "ASSETS",    "Account Net Worth & Inventory",
-            "Total empire net worth across all characters (wallet + bags + banks + active AH listings) and DE profit." },
-        { "ORDERS",    "ORDERS",    "Active Auction Monitor",
-            "See all your active auctions across characters and spot which listings are TOP or UNDERCUT." },
-        { "KEEPERS",   "KEEPERS",   "Protected Item Vault",
-            "Lock items you never want sold, auto-mailed, or alerted on (gear, tools, leveling mats)." },
-    }
     f._tabBtns = {}
-    local prevT = nil
-    for _, td in ipairs(tabDefs) do
-        local key, label, tipTitle, tipDesc = td[1], td[2], td[3], td[4]
+    for _, td in ipairs(TAB_DEFS) do
+        local key, label, tipTitle, tipDesc = td.key, td.label, td.title, td.desc
         local tb = makeButton(tabBar, label, 74, 22, function()
             state.activeTab = key
             if key == "ORDERS" or key == "ASSETS" then AM.Ledger.QueryOwnedOrders() end
             UI.Refresh()
         end)
         UI.AttachTooltip(tb, { title = tipTitle, lines = { tipDesc } }, "ANCHOR_BOTTOMRIGHT")
-        if not prevT then
-            tb:SetPoint("LEFT", tabBar, "LEFT", 0, 0)
-        else
-            tb:SetPoint("LEFT", prevT, "RIGHT", 4, 0)
-        end
         f._tabBtns[key] = tb
-        prevT = tb
     end
+    layoutTabBar(f)
+
+    -- First-run (or /am welcome preview) Cockpit Preset Picker Banner
+    local wBar = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    wBar:SetHeight(32)
+    wBar:SetPoint("TOPLEFT", tabBar, "BOTTOMLEFT", 0, -4)
+    wBar:SetPoint("TOPRIGHT", tabBar, "BOTTOMRIGHT", 0, -4)
+    styleBox(wBar, COLORS.panelHi, COLORS.cyan)
+
+    local wClose = makeButton(wBar, "×", 22, 20, function()
+        if AM.settings then AM.settings.presetWelcomeSeen = true end
+        UI.Refresh()
+    end)
+    wClose:SetPoint("RIGHT", wBar, "RIGHT", -6, 0)
+    UI.AttachTooltip(wClose, {
+        title = "Dismiss Preset Picker",
+        lines = { "Keeps your current tab layout. You can switch presets or toggle individual tabs anytime via the gear icon (/am breakers)." },
+    })
+
+    local wAdv = makeButton(wBar, "ADVANCED (All 8)", 112, 20, function()
+        if UI.ApplyExperiencePreset then UI.ApplyExperiencePreset("ADVANCED") end
+    end)
+    wAdv:SetPoint("RIGHT", wClose, "LEFT", -6, 0)
+    wAdv._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+    UI.AttachTooltip(wAdv, {
+        title = "ADVANCED — Full Command Center (All 8 Tabs)",
+        lines = { "Every tab & world module unlocked: Market, Sell, Gear, Analytics, Ledger, Assets, Orders, and Keepers." },
+    })
+
+    local wStd = makeButton(wBar, "STANDARD (6)", 96, 20, function()
+        if UI.ApplyExperiencePreset then UI.ApplyExperiencePreset("STANDARD") end
+    end)
+    wStd:SetPoint("RIGHT", wAdv, "LEFT", -5, 0)
+    wStd._label:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+    UI.AttachTooltip(wStd, {
+        title = "STANDARD — Everyday Goldmaker (6 Tabs)",
+        lines = { "Shows Market, Sell, Gear, Ledger, Assets, and Orders with standard world helpers. Hides Analytics & Keepers until needed." },
+    })
+
+    local wLite = makeButton(wBar, "LITE (3)", 68, 20, function()
+        if UI.ApplyExperiencePreset then UI.ApplyExperiencePreset("LITE") end
+    end)
+    wLite:SetPoint("RIGHT", wStd, "LEFT", -5, 0)
+    wLite._label:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+    UI.AttachTooltip(wLite, {
+        title = "LITE — Clean Auction Addon (3 Tabs)",
+        lines = { "Streamlined to Market, Sell, and Orders + tooltips & AH dock. Hides extra tabs and heavy world overlays." },
+    })
+
+    local wTxt = wBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    wTxt:SetPoint("LEFT", wBar, "LEFT", 10, 0)
+    wTxt:SetPoint("RIGHT", wLite, "LEFT", -8, 0)
+    wTxt:SetJustifyH("LEFT")
+    if wTxt.SetWordWrap then wTxt:SetWordWrap(false) end
+    wTxt:SetFont(STANDARD_TEXT_FONT, 10, "")
+    wTxt:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+    wTxt:SetText("|cff38bdf8PICK YOUR COCKPIT:|r  Curate which tabs appear (change anytime in |cff34d399Breakers|r)")
+    wBar:Hide()
+    f._welcomeBar = wBar
 
     -- Body Container
     local body = CreateFrame("Frame", nil, f)
     body:SetPoint("TOPLEFT", tabBar, "BOTTOMLEFT", 0, -6)
     body:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 8)
+    f._body = body
 
     f._tabs = {}
-    for _, td in ipairs(tabDefs) do
-        local key = td[1]
+    for _, td in ipairs(TAB_DEFS) do
+        local key = td.key
         local reg = UI.Tabs[key]
         if reg and reg.build then
             f._tabs[key] = reg.build(body)
         end
     end
 
+    layoutWelcomeBanner(f)
     updateSizeButton(f)
     f:Hide()
     mainFrame = f
@@ -558,7 +701,14 @@ function UI.Refresh()
         f._fullBtn:SetActive(false)
     end
 
+    layoutTabBar(f)
+    layoutWelcomeBanner(f)
     local active = state.activeTab
+    if not UI.IsTabVisible(active) then
+        local vis = UI.GetVisibleTabs()
+        active = vis[1] or "MARKET"
+        state.activeTab = active
+    end
     for key, btn in pairs(f._tabBtns) do btn:SetActive(key == active) end
     for key, panel in pairs(f._tabs) do panel:SetShown(key == active) end
 
@@ -588,9 +738,26 @@ function UI.RequestRefresh()
     end)
 end
 
+function UI.NavigateToTab(tabKey)
+    if not tabKey then return false end
+    if not UI.IsTabVisible(tabKey) then
+        print(string.format("|cff38bdf8[Azeroth Meteorology]|r %s tab is hidden in your Modular setup — enable it under Breakers -> Modular Tabs (/am modular).", tostring(tabKey)))
+        return false
+    end
+    state.activeTab = tabKey
+    UI.Refresh()
+    return true
+end
+
 function UI.OpenTab(tabKey)
     local f = createMainFrame()
-    if tabKey and f._tabs[tabKey] then state.activeTab = tabKey end
+    if tabKey and f._tabs[tabKey] then
+        if UI.IsTabVisible(tabKey) then
+            state.activeTab = tabKey
+        else
+            print(string.format("|cff38bdf8[Azeroth Meteorology]|r %s tab is hidden in your Modular setup — enable it under Breakers -> Modular Tabs (/am breakers).", tostring(tabKey)))
+        end
+    end
     f:Show()
     UI.Refresh()
 end
@@ -1022,7 +1189,39 @@ end
 
 local function afterBreakerChange()
     UI.RefreshBreakerPanel()
-    if mainFrame then updateHeaderToggles(mainFrame) end
+    if mainFrame then
+        updateHeaderToggles(mainFrame)
+        if mainFrame:IsShown() then UI.Refresh() else layoutTabBar(mainFrame) end
+    end
+end
+
+function UI.SetTabVisible(key, visible)
+    if not AM.settings then return false end
+    if type(AM.settings.hiddenTabs) ~= "table" then AM.settings.hiddenTabs = {} end
+    local want = (visible == true)
+    if not want then
+        local curVis = UI.GetVisibleTabs()
+        if #curVis <= 1 and curVis[1] == key then
+            print("|cff38bdf8[Azeroth Meteorology]|r At least one terminal tab must stay visible.")
+            return false
+        end
+        AM.settings.hiddenTabs[key] = true
+    else
+        AM.settings.hiddenTabs[key] = nil
+    end
+    if state.activeTab == key and not want then
+        local nextVis = UI.GetVisibleTabs()
+        state.activeTab = nextVis[1] or "MARKET"
+    end
+    afterBreakerChange()
+    return true
+end
+
+function UI.ShowPresetWelcome()
+    if AM.settings then AM.settings.presetWelcomeSeen = false end
+    local f = createMainFrame()
+    f:Show()
+    UI.Refresh()
 end
 
 local function bpSetSwitch(row, on)
@@ -1113,6 +1312,39 @@ local function bpApplyBulk(mode)
     for fn in pairs(pending) do runBreakerApply(fn) end
     afterBreakerChange()
     return changed
+end
+
+function UI.ApplyExperiencePreset(presetName)
+    local key = tostring(presetName or ""):upper()
+    if key ~= "LITE" and key ~= "STANDARD" and key ~= "ADVANCED" then return nil, 0 end
+    if not AM.settings then return nil, 0 end
+    local spec = PRESET_TABS[key]
+    AM.settings.hiddenTabs = {}
+    local visCount = 0
+    for _, td in ipairs(TAB_DEFS) do
+        if spec[td.key] then
+            visCount = visCount + 1
+        else
+            AM.settings.hiddenTabs[td.key] = true
+        end
+    end
+    AM.settings.presetWelcomeSeen = true
+    -- Sync world breakers cleanly to match the chosen cockpit tier
+    if key == "LITE" then
+        bpApplyBulk("MINIMAL")
+        AM.settings.autoScanOnAH = true
+    else
+        bpApplyBulk("DEFAULTS")
+    end
+    if not UI.IsTabVisible(state.activeTab) then
+        local vis = UI.GetVisibleTabs()
+        state.activeTab = vis[1] or "MARKET"
+    end
+    afterBreakerChange()
+    local label = (key == "LITE") and "LITE (Market · Sell · Orders)"
+        or ((key == "STANDARD") and "STANDARD (6 tabs)" or "ADVANCED (All 8 tabs)")
+    print(string.format("|cff38bdf8[Azeroth Meteorology]|r Cockpit preset applied: %s.", label))
+    return key, visCount
 end
 
 local function bpAllOn_OnClick()
@@ -1250,6 +1482,161 @@ local function bpCreateRow(parent, def)
     return row
 end
 
+-- Modular Tabs row handlers (hoisted for zero per-refresh closures)
+local function bpModRow_ShowTooltip(row)
+    local td = row and row._tabDef
+    if not td then return end
+    local on = UI.IsTabVisible(td.key)
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:AddDoubleLine(td.label .. " Tab", on and "[VISIBLE]" or "[HIDDEN]",
+        COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3],
+        on and 0.20 or 0.62, on and 0.85 or 0.66, on and 0.52 or 0.72)
+    GameTooltip:AddLine(td.title .. " — " .. td.desc, 0.85, 0.90, 0.95, true)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("When HIDDEN: Removed from the top tab bar for a cleaner workspace. Passive tracking still runs under the hood — zero data is lost.", 0.96, 0.62, 0.04, true)
+    GameTooltip:AddLine("Click anywhere on this row to " .. (on and "hide" or "show") .. " this tab.", 0.45, 0.52, 0.60)
+    GameTooltip:Show()
+end
+
+local function bpModRow_OnEnter(self)
+    styleBox(self, BP_ROW_BG_HOVER, COLORS.cyan)
+    bpModRow_ShowTooltip(self)
+end
+
+local function bpModRow_OnLeave(self)
+    styleBox(self, BP_ROW_BG, COLORS.border)
+    GameTooltip:Hide()
+end
+
+local function bpModRow_OnClick(self)
+    local td = self._tabDef
+    if not td then return end
+    UI.SetTabVisible(td.key, not UI.IsTabVisible(td.key))
+    if GameTooltip.IsOwned and GameTooltip:IsOwned(self) then bpModRow_ShowTooltip(self) end
+end
+
+local function bpCreateModRow(parent, td)
+    local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    row:SetHeight(BP_ROW_H)
+    styleBox(row, BP_ROW_BG, COLORS.border)
+
+    local acc = row:CreateTexture(nil, "ARTWORK")
+    acc:SetWidth(3)
+    acc:SetPoint("TOPLEFT", row, "TOPLEFT", 1, -1)
+    acc:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 1, 1)
+    row._accent = acc
+
+    local sw = CreateFrame("Frame", nil, row, "BackdropTemplate")
+    sw:SetSize(56, 20)
+    sw:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    local thumb = CreateFrame("Frame", nil, sw, "BackdropTemplate")
+    thumb:SetSize(14, 14)
+    sw._thumb = thumb
+    local swTxt = sw:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    swTxt:SetFont(STANDARD_TEXT_FONT, 9, "OUTLINE")
+    sw._txt = swTxt
+    row._sw = sw
+
+    local nm = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    nm:SetPoint("LEFT", row, "LEFT", 12, 0)
+    nm:SetPoint("RIGHT", sw, "LEFT", -8, 0)
+    nm:SetJustifyH("LEFT")
+    if nm.SetWordWrap then nm:SetWordWrap(false) end
+    nm:SetFont(STANDARD_TEXT_FONT, 11, "")
+    nm:SetText(td.label .. "  |cff64748b— " .. td.title .. "|r")
+    row._name = nm
+
+    row._tabDef = td
+    row:SetScript("OnClick", bpModRow_OnClick)
+    row:SetScript("OnEnter", bpModRow_OnEnter)
+    row:SetScript("OnLeave", bpModRow_OnLeave)
+    return row
+end
+
+local function bpSwitchPage(p, page)
+    p._page = page
+    local isMod = (page == "MODULAR")
+    if p._tabWorld then p._tabWorld:SetActive(not isMod) end
+    if p._tabMod then p._tabMod:SetActive(isMod) end
+    if p._sf then p._sf:SetShown(not isMod) end
+    if p._modPane then p._modPane:SetShown(isMod) end
+    UI.RefreshBreakerPanel()
+end
+
+local function buildModularPane(parent, topAnchor)
+    local pane = CreateFrame("Frame", nil, parent)
+    pane:SetPoint("TOPLEFT", topAnchor, "BOTTOMLEFT", 9, -6)
+    pane:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -10, 28)
+
+    local pBox = CreateFrame("Frame", nil, pane, "BackdropTemplate")
+    pBox:SetHeight(52)
+    pBox:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, 0)
+    pBox:SetPoint("TOPRIGHT", pane, "TOPRIGHT", 0, 0)
+    styleBox(pBox, COLORS.panel, COLORS.border)
+
+    local pLbl = pBox:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pLbl:SetPoint("TOPLEFT", pBox, "TOPLEFT", 8, -6)
+    pLbl:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+    pLbl:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+    pLbl:SetText("COCKPIT PRESETS")
+
+    local pState = pBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    pState:SetPoint("TOPRIGHT", pBox, "TOPRIGHT", -8, -6)
+    pState:SetFont(STANDARD_TEXT_FONT, 9, "")
+    pState:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    pane._presetState = pState
+
+    local bLite = makeButton(pBox, "LITE (3 Tabs)", 104, 22, function() UI.ApplyExperiencePreset("LITE") end)
+    bLite:SetPoint("BOTTOMLEFT", pBox, "BOTTOMLEFT", 8, 6)
+    UI.AttachTooltip(bLite, {
+        title = "LITE — Clean Auction Addon",
+        lines = {
+            "Visible Tabs: MARKET, SELL, ORDERS.",
+            "Keeps tooltips, minimap & AH dock ON while hiding extra tabs and heavy world overlays.",
+        },
+    })
+
+    local bStd = makeButton(pBox, "STANDARD (6 Tabs)", 122, 22, function() UI.ApplyExperiencePreset("STANDARD") end)
+    bStd:SetPoint("LEFT", bLite, "RIGHT", 6, 0)
+    UI.AttachTooltip(bStd, {
+        title = "STANDARD — Everyday Goldmaker",
+        lines = {
+            "Visible Tabs: MARKET, SELL, GEAR, LEDGER, ASSETS, ORDERS.",
+            "Standard world helpers ON; tucks ANALYTICS & KEEPERS out of sight until wanted.",
+        },
+    })
+
+    local bAdv = makeButton(pBox, "ADVANCED (All 8)", 118, 22, function() UI.ApplyExperiencePreset("ADVANCED") end)
+    bAdv:SetPoint("LEFT", bStd, "RIGHT", 6, 0)
+    UI.AttachTooltip(bAdv, {
+        title = "ADVANCED — Full EVE Command Center",
+        lines = {
+            "Visible Tabs: All 8 tabs (MARKET, SELL, GEAR, ANALYTICS, LEDGER, ASSETS, ORDERS, KEEPERS).",
+            "Full standard world suite ON.",
+        },
+    })
+    pane._presetBtns = { LITE = bLite, STANDARD = bStd, ADVANCED = bAdv }
+
+    local sec = pane:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    sec:SetPoint("TOPLEFT", pBox, "BOTTOMLEFT", 2, -10)
+    sec:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+    sec:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+    sec:SetText("INDIVIDUAL TERMINAL TABS  |cff64748b(Hide visual clutter · passive tracking stays ON)|r")
+
+    local rows = {}
+    local y = 78
+    for _, td in ipairs(TAB_DEFS) do
+        local row = bpCreateModRow(pane, td)
+        row:SetPoint("TOPLEFT", pane, "TOPLEFT", 0, -y)
+        row:SetPoint("TOPRIGHT", pane, "TOPRIGHT", 0, -y)
+        table.insert(rows, row)
+        y = y + BP_ROW_H + BP_ROW_GAP
+    end
+    pane._modRows = rows
+    pane:Hide()
+    return pane
+end
+
 local function buildBreakerPanel()
     if breakerPanel then return breakerPanel end
 
@@ -1344,13 +1731,53 @@ local function buildBreakerPanel()
         },
     })
 
-    -- Scrollable body
+    -- Breaker Panel 2-Tab Mode Bar: WORLD & UI | MODULAR TABS
+    local modeBar = CreateFrame("Frame", nil, p, "BackdropTemplate")
+    modeBar:SetHeight(26)
+    modeBar:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 9, -6)
+    modeBar:SetPoint("TOPRIGHT", hdr, "BOTTOMRIGHT", -10, -6)
+    styleBox(modeBar, COLORS.panel, COLORS.border)
+
+    local tabWorld = makeButton(modeBar, "WORLD & UI", 112, 20, function() bpSwitchPage(p, "WORLD") end)
+    tabWorld:SetPoint("LEFT", modeBar, "LEFT", 4, 0)
+    UI.AttachTooltip(tabWorld, {
+        title = "World & UI Breakers",
+        lines = { "Switch individual tooltips, bag/bank/mail buttons, World Map pins, Compact HUD, and scan helpers ON or OFF." },
+    })
+
+    local tabMod = makeButton(modeBar, "MODULAR TABS", 122, 20, function() bpSwitchPage(p, "MODULAR") end)
+    tabMod:SetPoint("LEFT", tabWorld, "RIGHT", 4, 0)
+    UI.AttachTooltip(tabMod, {
+        title = "Modular Terminal Tabs & Presets",
+        lines = { "Curate which of the 8 main terminal tabs appear, or apply LITE / STANDARD / ADVANCED cockpit presets." },
+    })
+
+    local prevWelBtn = makeButton(modeBar, "PREVIEW WELCOME", 114, 20, function()
+        UI.ShowPresetWelcome()
+    end)
+    prevWelBtn:SetPoint("RIGHT", modeBar, "RIGHT", -4, 0)
+    UI.AttachTooltip(prevWelBtn, {
+        title = "Preview First-Run Preset Bar",
+        lines = { "Shows the inline LITE / STANDARD / ADVANCED welcome banner at the top of the Trading Terminal (same as /am welcome)." },
+    })
+
+    p._tabWorld = tabWorld
+    p._tabMod = tabMod
+    p._page = "WORLD"
+
+    -- Scrollable body (WORLD & UI breakers)
     local sf = CreateFrame("ScrollFrame", "AzerothMeteorologyBreakerScroll", p, "UIPanelScrollFrameTemplate")
-    sf:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 9, -6)
+    sf:SetPoint("TOPLEFT", modeBar, "BOTTOMLEFT", 0, -6)
     sf:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -30, 28)
+    p._sf = sf
     local content = CreateFrame("Frame", nil, sf)
     content:SetSize(BP_CONTENT_W, 10)
     sf:SetScrollChild(content)
+
+    -- Modular Tabs & Experience Presets pane
+    p._modPane = buildModularPane(p, modeBar)
+    tabWorld:SetActive(true)
+    tabMod:SetActive(false)
 
     p._rows = {}
     local y = 0
@@ -1408,15 +1835,41 @@ function UI.RefreshBreakerPanel()
         if on then onCount = onCount + 1 end
         bpSetSwitch(row, on)
     end
-    p._footer:SetText(string.format("|cff34d399%d|r / %d breakers ON  ·  Saved instantly  ·  Persists across /reload",
-        onCount, #p._rows))
+    local visTabs = 0
+    if p._modPane and p._modPane._modRows then
+        for _, row in ipairs(p._modPane._modRows) do
+            local on = UI.IsTabVisible(row._tabDef.key)
+            if on then visTabs = visTabs + 1 end
+            bpSetSwitch(row, on)
+        end
+        local activePreset = UI.GetActivePreset()
+        if p._modPane._presetBtns then
+            for k, btn in pairs(p._modPane._presetBtns) do
+                btn:SetActive(k == activePreset)
+            end
+        end
+        if p._modPane._presetState then
+            p._modPane._presetState:SetText(string.format("ACTIVE: |cff34d399%s|r (%d/%d tabs)", activePreset, visTabs, #TAB_DEFS))
+        end
+    end
+    if p._page == "MODULAR" then
+        p._footer:SetText(string.format("|cff34d399%d|r / %d tabs visible  ·  Preset: %s  ·  Persists across /reload",
+            visTabs, #TAB_DEFS, UI.GetActivePreset()))
+    else
+        p._footer:SetText(string.format("|cff34d399%d|r / %d breakers ON  ·  Saved instantly  ·  Persists across /reload",
+            onCount, #p._rows))
+    end
 end
 
-function UI.OpenBreakerPanel()
+function UI.OpenBreakerPanel(initialPage)
     local p = buildBreakerPanel()
     p:Show()
     p:Raise()
-    UI.RefreshBreakerPanel()
+    if initialPage == "MODULAR" or initialPage == "WORLD" then
+        bpSwitchPage(p, initialPage)
+    else
+        UI.RefreshBreakerPanel()
+    end
 end
 
 function UI.ToggleBreakerPanel()

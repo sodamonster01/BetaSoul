@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "3.0.0"
+AM.VERSION = "3.1.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -249,6 +249,7 @@ function Core.GetMarketKey()
 end
 
 function Core.InitDB()
+    local isBrandNew = (type(AzerothMeteorologyDB) ~= "table") or (next(AzerothMeteorologyDB) == nil)
     if type(AzerothMeteorologyDB) ~= "table" then
         AzerothMeteorologyDB = {}
     end
@@ -292,6 +293,8 @@ function Core.InitDB()
     if s.shiftOnlyTooltips == nil then s.shiftOnlyTooltips = false end
     if s.loginBanner == nil then s.loginBanner = false end
     if s.chartPointDelete == nil then s.chartPointDelete = false end
+    if type(s.hiddenTabs) ~= "table" then s.hiddenTabs = {} end
+    if s.presetWelcomeSeen == nil then s.presetWelcomeSeen = (not isBrandNew) end
     if type(s.window) ~= "table" then
         s.window = { point = "CENTER", x = 0, y = 0, w = 860, h = 540 }
     end
@@ -1384,6 +1387,20 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         AM.Notify("BREAKERS_SYNC")
     elseif cmd == "breakers" or cmd == "breaker" or cmd == "settings" or cmd == "config" or cmd == "options" then
         if AM.UI and AM.UI.OpenBreakerPanel then AM.UI.OpenBreakerPanel() end
+    elseif cmd == "modular" or cmd == "tabs" then
+        if AM.UI and AM.UI.OpenBreakerPanel then AM.UI.OpenBreakerPanel("MODULAR") end
+    elseif cmd == "welcome" then
+        if AM.UI and AM.UI.ShowPresetWelcome then AM.UI.ShowPresetWelcome() end
+    elseif cmd == "preset" then
+        local pArg = (rest or ""):match("^%s*(%S+)")
+        if pArg and AM.UI and AM.UI.ApplyExperiencePreset then
+            local applied = AM.UI.ApplyExperiencePreset(pArg)
+            if not applied then
+                print("|cff38bdf8[Azeroth Meteorology]|r Usage: /am preset <lite|standard|advanced>")
+            end
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r Usage: /am preset <lite|standard|advanced>")
+        end
     elseif cmd == "gear" then
         if AM.UI and AM.UI.OpenTab then AM.UI.OpenTab("GEAR") elseif AM.UI and AM.UI.Toggle then AM.UI.Toggle() end
     elseif cmd == "bankalt" or cmd == "alt" then
@@ -1540,6 +1557,7 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         print("|cff38bdf8[Azeroth Meteorology]|r Commands:")
         print("  /am — toggle market observatory window")
         print("  /am breakers (or /am settings) — open the Breaker Panel to flip any AM module ON/OFF")
+        print("  /am modular  ·  /am preset <lite|standard|advanced>  ·  /am welcome — curate visible terminal tabs & presets")
         print("  /am de [mat name] — open DE Snipe (or source a specific mat like '/am de soul dust')")
         print("  /am gear — open Gear Upgrade Finder")
         print("  /am keep [itemLink] — open Keepers or lock/unlock an item")

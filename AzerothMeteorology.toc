@@ -2,7 +2,7 @@
 ## Title: Azeroth Meteorology
 ## Notes: EVE-style local macro-economy observatory, Active Flips book, Undercut War Room, Tides 7x4 Heatmap, Order Book Depth & Wall Buyout calculator, Sector Indices, Boomerangs & Deposits Lost, Account Craft & Essence Arbitrage, Multi-Alt Mail Routing, Optimal Farm Loops, Compact Ticker HUD, DE Snipe, Gear Finder & Ledger for WoW: Forever.
 ## Author: Vaehl & Vane (Gemini)
-## Version: 3.0.0
+## Version: 3.1.0
 ## SavedVariables: AzerothMeteorologyDB
 ## X-Curse-Project-ID: 1845230
 

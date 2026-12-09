@@ -346,6 +346,142 @@ local function renderDepthBook(f, w, h, texPool, labelPool, emptyText)
     ))
 end
 
+-- Module-scope renderer for LEDGER -> BOOMERANGS: daily Flip Profit vs Deposits Lost + Cumulative Net
+local function renderBoomerangVsFlip(f, w, h, texPool, linePool, dotPool, gridPool, labelPool, emptyText)
+    local buckets = f._boomerang
+    if not buckets or #buckets == 0 then
+        emptyText:SetText("NO FLIP PROFIT OR BOOMERANG DEPOSITS YET\nRealized flip sales and expired/cancelled mailbox returns will chart here by day.")
+        emptyText:Show()
+        return
+    end
+    emptyText:Hide()
+
+    local plotX0 = PAD_LEFT
+    local plotX1 = w - PAD_RIGHT
+    local plotW = math.max(10, plotX1 - plotX0)
+    local y0 = PAD_BOTTOM
+    local y1 = h - PAD_TOP
+    local plotH = math.max(20, y1 - y0)
+
+    local maxMag = 100
+    for i = 1, #buckets do
+        local b = buckets[i]
+        local af = math.abs(b.flipProfit or 0)
+        local al = math.abs(b.depositsLost or 0)
+        local ac = math.abs(b.cumNet or 0)
+        if af > maxMag then maxMag = af end
+        if al > maxMag then maxMag = al end
+        if ac > maxMag then maxMag = ac end
+    end
+    maxMag = maxMag * 1.15
+    local zeroY = y0 + plotH * 0.5
+    local function mapY(v)
+        return zeroY + (v / maxMag) * (plotH * 0.46)
+    end
+
+    for _, frac in ipairs({ -1, -0.5, 0, 0.5, 1 }) do
+        local gy = zeroY + frac * (plotH * 0.46)
+        local gl = gridPool:Acquire()
+        gl:SetColorTexture(
+            frac == 0 and 0.30 or 0.14,
+            frac == 0 and 0.40 or 0.20,
+            frac == 0 and 0.50 or 0.28,
+            frac == 0 and 0.85 or 0.50
+        )
+        gl:SetStartPoint("BOTTOMLEFT", f, plotX0, gy)
+        gl:SetEndPoint("BOTTOMLEFT", f, plotX1, gy)
+        if frac == -1 or frac == 0 or frac == 1 then
+            local lbl = labelPool:Acquire()
+            lbl:ClearAllPoints()
+            lbl:SetPoint("LEFT", f, "BOTTOMLEFT", plotX1 + 6, gy)
+            lbl:SetTextColor(0.55, 0.65, 0.76, 1)
+            lbl:SetText(AM.Core.FormatGold(frac * maxMag, true))
+        end
+    end
+
+    local n = #buckets
+    local barW = math.max(4, math.min(18, (plotW / math.max(1, n)) * 0.40))
+    local prevX, prevY = nil, nil
+    local hoverPts = {}
+    for i = 1, n do
+        local b = buckets[i]
+        local x = (n == 1) and (plotX0 + plotW * 0.5) or (plotX0 + ((i - 1) / (n - 1)) * plotW)
+        local fp = b.flipProfit or 0
+        if fp > 0 then
+            local bh = math.max(2, (fp / maxMag) * (plotH * 0.46))
+            local bar = texPool:Acquire()
+            bar:ClearAllPoints()
+            bar:SetColorTexture(0.20, 0.83, 0.60, 0.78)
+            bar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x - barW, zeroY)
+            bar:SetSize(barW, bh)
+        elseif fp < 0 then
+            local bh = math.max(2, (math.abs(fp) / maxMag) * (plotH * 0.46))
+            local bar = texPool:Acquire()
+            bar:ClearAllPoints()
+            bar:SetColorTexture(0.96, 0.62, 0.04, 0.75)
+            bar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", x - barW, zeroY)
+            bar:SetSize(barW, bh)
+        end
+        local dl = b.depositsLost or 0
+        if dl > 0 then
+            local bh = math.max(2, (dl / maxMag) * (plotH * 0.46))
+            local bar = texPool:Acquire()
+            bar:ClearAllPoints()
+            bar:SetColorTexture(0.96, 0.36, 0.36, 0.82)
+            bar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", x, zeroY)
+            bar:SetSize(barW, bh)
+        end
+
+        local cy = mapY(b.cumNet or 0)
+        hoverPts[i] = { x = x, y = cy, kind = "BOOMERANG", bucket = b }
+        local d = dotPool:Acquire()
+        d:ClearAllPoints()
+        d:SetColorTexture(0.22, 0.74, 0.97, 1)
+        d:SetSize(4, 4)
+        d:SetPoint("CENTER", f, "BOTTOMLEFT", x, cy)
+        if prevX then
+            local seg = linePool:Acquire()
+            seg:SetThickness(2)
+            seg:SetColorTexture(0.22, 0.74, 0.97, 0.95)
+            seg:SetStartPoint("BOTTOMLEFT", f, prevX, prevY)
+            seg:SetEndPoint("BOTTOMLEFT", f, x, cy)
+        end
+        prevX, prevY = x, cy
+    end
+    f._points = hoverPts
+
+    local xIds = (n == 1) and { 1 } or ((n == 2) and { 1, 2 } or { 1, math.floor((n + 1) / 2), n })
+    local seenDates = {}
+    for _, idx in ipairs(xIds) do
+        local hp = hoverPts[idx]
+        local dTxt = AM.Core.FormatDateAxis(hp.bucket.t)
+        if dTxt ~= "" and not seenDates[dTxt] then
+            seenDates[dTxt] = true
+            local xl = labelPool:Acquire()
+            xl:ClearAllPoints()
+            xl:SetPoint("TOP", f, "BOTTOMLEFT", hp.x, PAD_BOTTOM - 5)
+            xl:SetTextColor(0.50, 0.60, 0.70, 1)
+            xl:SetText(dTxt)
+        end
+    end
+
+    local dragTag = ""
+    local sum = f._boomerangSummary
+    if sum and sum.depositDragPct ~= nil and (sum.totalLost or 0) > 0 then
+        local dp = sum.depositDragPct
+        local dc = (dp >= 25) and "|cfff87171" or ((dp >= 10) and "|cfff59e0b" or "|cff34d399")
+        dragTag = string.format("   ·   %sDrag: %.1f%%|r", dc, dp)
+    elseif sum and (sum.totalFlipProfit or 0) > 0 then
+        dragTag = "   ·   |cff34d399Drag: 0.0%|r"
+    end
+
+    local leg = labelPool:Acquire()
+    leg:ClearAllPoints()
+    leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
+    leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
+    leg:SetText("|cff34d399[+] Flip Profit|r   |cfff87171[-] Deposits Lost|r   |cff38bdf8— Cum. Net|r" .. dragTag .. "   |cff64748b(hover for daily)|r")
+end
+
 function Chart.Create(parent)
     local f = CreateFrame("Frame", nil, parent, "BackdropTemplate")
     f:SetBackdrop({
@@ -446,6 +582,7 @@ function Chart.Create(parent)
 
     function f:SetData(analysis, isIndex, tradeOverlay)
         f._cashflow = nil
+        f._boomerang = nil
         f._networth = nil
         f._liquidity = nil
         f._tides = nil
@@ -458,6 +595,7 @@ function Chart.Create(parent)
 
     function f:SetTides(tidesData)
         f._cashflow = nil
+        f._boomerang = nil
         f._networth = nil
         f._liquidity = nil
         f._analysis = nil
@@ -468,6 +606,7 @@ function Chart.Create(parent)
 
     function f:SetDepth(depthData)
         f._cashflow = nil
+        f._boomerang = nil
         f._networth = nil
         f._liquidity = nil
         f._analysis = nil
@@ -487,6 +626,7 @@ function Chart.Create(parent)
 
     function f:SetCashflow(buckets)
         f._analysis = nil
+        f._boomerang = nil
         f._networth = nil
         f._liquidity = nil
         f._tides = nil
@@ -495,9 +635,22 @@ function Chart.Create(parent)
         f:Redraw()
     end
 
+    function f:SetBoomerangVsFlip(buckets, summary)
+        f._analysis = nil
+        f._cashflow = nil
+        f._networth = nil
+        f._liquidity = nil
+        f._tides = nil
+        f._depth = nil
+        f._boomerang = buckets
+        f._boomerangSummary = summary
+        f:Redraw()
+    end
+
     function f:SetNetWorth(points, horizonLabel)
         f._analysis = nil
         f._cashflow = nil
+        f._boomerang = nil
         f._liquidity = nil
         f._tides = nil
         f._depth = nil
@@ -509,6 +662,7 @@ function Chart.Create(parent)
     function f:SetLiquidity(points, horizonLabel)
         f._analysis = nil
         f._cashflow = nil
+        f._boomerang = nil
         f._networth = nil
         f._tides = nil
         f._depth = nil
@@ -530,6 +684,11 @@ function Chart.Create(parent)
 
         if f._depth ~= nil then
             renderDepthBook(f, w, h, texPool, labelPool, emptyText)
+            return
+        end
+
+        if f._boomerang ~= nil then
+            renderBoomerangVsFlip(f, w, h, texPool, linePool, dotPool, gridPool, labelPool, emptyText)
             return
         end
 
@@ -1348,6 +1507,26 @@ function Chart.Create(parent)
                 "Assets: " .. AM.Core.FormatGold(pt.assets),
                 "Orders: " .. AM.Core.FormatGold(pt.orders),
             }
+        elseif best.kind == "BOOMERANG" then
+            local b = best.bucket
+            local fp = b.flipProfit or 0
+            local dl = b.depositsLost or 0
+            local dn = b.dayNet or (fp - dl)
+            local cn = b.cumNet or 0
+            local fpCol = (fp >= 0) and "|cff34d399" or "|cfff59e0b"
+            local fpSign = (fp >= 0) and "+" or ""
+            local dnSign = (dn >= 0) and "+" or ""
+            local cnSign = (cn >= 0) and "+" or ""
+            lines = {
+                "|cfff59e0b" .. AM.Core.FormatDateAxis(b.t) .. "|r",
+                string.format("Flip Profit:   %s%s|r (%d flip%s)", fpCol, fpSign .. AM.Core.FormatGold(fp), b.flipCount or 0, (b.flipCount == 1) and "" or "s"),
+                string.format("Deposits Lost: |cfff87171-%s|r (%d return%s)", AM.Core.FormatGold(dl), b.boomerangs or 0, (b.boomerangs == 1) and "" or "s"),
+                "Day Net:       " .. dnSign .. AM.Core.FormatGold(dn),
+                "Cum. Net:      |cff38bdf8" .. cnSign .. AM.Core.FormatGold(cn) .. "|r",
+            }
+            if fp > 0 and dl > 0 then
+                table.insert(lines, string.format("Deposit Drag:  |cfff59e0b%.1f%%|r of flip profit", (dl / fp) * 100))
+            end
         elseif best.kind == "CASHFLOW" then
             local b = best.bucket
             local ns = (b.net or 0) >= 0 and "+" or ""
@@ -1424,7 +1603,7 @@ function Chart.Create(parent)
         end
         if button ~= "RightButton" or not self._pointRemoveHandler or not AM.settings
             or AM.settings.chartPointDelete ~= true or self._isIndex
-            or self._cashflow or self._networth or self._liquidity
+            or self._cashflow or self._boomerang or self._networth or self._liquidity
             or self._tides ~= nil or self._depth ~= nil then return end
         local point = pointUnderCursor(self)
         if point and point.sample then self._pointRemoveHandler(point.sample) end

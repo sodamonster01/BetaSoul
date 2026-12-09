@@ -136,6 +136,79 @@ class LostDepositsTests(unittest.TestCase):
         # With Vigil only: 4500 - 1500 = 3000 (1 boomerang)
         self.assertEqual(res, (4500, 0, 2700, 1800, 2, 1, 1, 3000, 1500, 1))
 
+    def test_flip_profit_vs_boomerang_deposits_daily_buckets_and_chart(self):
+        # Load Chart.lua with minimal frame/texture/line/fontstring stubs to verify real SetBoomerangVsFlip render
+        self.lua.execute("""
+            STANDARD_TEXT_FONT = "Fonts\\\\FRIZQT__.TTF"
+            AM.Core.FormatDateAxis = function(ts) return os.date("%m/%d", ts or 0) end
+            AM.Core.FormatTimeShort = function(ts) return os.date("%m/%d %H:%M", ts or 0) end
+            local function makeObj()
+                local o = {}
+                local mt = { __index = function(self, k)
+                    if type(k) == "string" and k:sub(1, 1) == "_" then return nil end
+                    if k == "GetWidth" then return function() return 640 end end
+                    if k == "GetHeight" then return function() return 140 end end
+                    if k == "GetStringWidth" then return function() return 120 end end
+                    if k == "GetStringHeight" then return function() return 24 end end
+                    if k == "IsShown" then return function() return true end end
+                    return function() return o end
+                end }
+                setmetatable(o, mt)
+                return o
+            end
+            CreateFrame = function()
+                local f = makeObj()
+                f.CreateLine = function() return makeObj() end
+                f.CreateTexture = function() return makeObj() end
+                f.CreateFontString = function() return makeObj() end
+                return f
+            end
+        """)
+        src = (ROOT / "Chart.lua").read_text(encoding="utf-8")
+        self.lua.execute(f"local fn = assert(loadstring([========[{src}]========], 'Chart.lua')); fn('AzerothMeteorology', AM)")
+
+        res = self.lua.execute("""
+            local day0 = math.floor(now / 86400) * 86400
+            local d1 = day0 - 2 * 86400 + 3600 -- 2 days ago: flip only (+50000c)
+            local d2 = day0 - 1 * 86400 + 3600 -- 1 day ago: flip (+30000c) + boomerang (-10000c)
+            local d3 = day0 + 3600             -- today: boomerang only (-5000c on Alt)
+
+            AM.region.ledger.txs = {
+                { t = d1, char = "Vigil", kind = "SALE", item = "Iron Ore", qty = 20, realizedProfit = 50000 },
+                { t = d2, char = "Vigil", kind = "SALE", item = "Iron Ore", qty = 10, realizedProfit = 30000 },
+                { t = d2, char = "Vigil", kind = "BUY",  item = "Iron Ore", qty = 10, gross = 5000 },
+            }
+            AM.region.ledger.lostDeposits = {
+                { t = d2, char = "Vigil", kind = "EXPIRED", item = "Heavy BoE Axe", qty = 1, deposit = 10000 },
+                { t = d3, char = "Alt",   kind = "CANCELLED", item = "Iron Ore", qty = 5, deposit = 5000 },
+            }
+
+            local repAll = AM.Ledger.GetLostDepositsReport(7, "ALL", "COST")
+            local repVigil = AM.Ledger.GetLostDepositsReport(7, "Vigil", "COST")
+
+            local chart = AM.Chart.Create(CreateFrame())
+            chart:SetBoomerangVsFlip(repAll.dailyBuckets, repAll)
+
+            local b1, b2, b3 = repAll.dailyBuckets[1], repAll.dailyBuckets[2], repAll.dailyBuckets[3]
+            return #repAll.dailyBuckets,
+                   repAll.totalFlipProfit, repAll.totalLost, repAll.netAfterDeposits, math.floor(repAll.depositDragPct * 10 + 0.5),
+                   b1.flipProfit, b1.depositsLost, b1.cumNet,
+                   b2.flipProfit, b2.depositsLost, b2.dayNet, b2.cumNet,
+                   b3.flipProfit, b3.depositsLost, b3.cumNet,
+                   #repVigil.dailyBuckets, repVigil.totalFlipProfit, repVigil.totalLost,
+                   #chart._points, chart._points[2].kind
+        """)
+        # totalFlipProfit = 80000, totalLost = 15000, netAfterDeposits = 65000, drag = 18.75% -> 188
+        self.assertEqual(res, (
+            3,
+            80000, 15000, 65000, 188,
+            50000, 0, 50000,
+            30000, 10000, 20000, 70000,
+            0, 5000, 65000,
+            2, 80000, 10000,
+            3, "BOOMERANG"
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

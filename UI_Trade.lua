@@ -769,8 +769,7 @@ local function onAnalyticsTrackClick(self)
     if not id then return end
     if AM.Core.GetWatchlist()[id] then
         state.selectedKey = id
-        state.activeTab = "MARKET"
-        UI.Refresh()
+        if UI.NavigateToTab then UI.NavigateToTab("MARKET") else state.activeTab = "MARKET"; UI.Refresh() end
     else
         AM.Core.AddWatchItem(id)
         UI.Refresh()
@@ -791,8 +790,7 @@ local function onCashOutChartClick(self)
     end
     state.selectedKey = id
     state.marketLens = "SELL"
-    state.activeTab = "MARKET"
-    UI.Refresh()
+    if UI.NavigateToTab then UI.NavigateToTab("MARKET") else state.activeTab = "MARKET"; UI.Refresh() end
 end
 
 local function onFlipLotChartClick(self)
