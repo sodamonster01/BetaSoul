@@ -8,10 +8,11 @@ local state = UI.State
 
 local ledgerHorizon = 14        -- 1=24H, 7=7D, 14=14D, 30=30D, 0=ALL
 local ledgerCharFilter = "ALL"
-local ledgerView = "AUCTIONS"   -- AUCTIONS | TRADES | MOBS | FARM
+local ledgerView = "AUCTIONS"   -- AUCTIONS | TRADES | BOOMERANGS | MOBS | FARM
 local ledgerMobMinKills = 1     -- 1 or 10 (synced with AM.settings.hideUncalibratedMobs)
 local ledgerMobPruneArmedUntil = 0
 local ledgerTradeSort = "PROFIT" -- PROFIT | SPREAD | VOL
+local ledgerBoomSort = "COST"    -- COST | COUNT | RECENT
 local assetsHorizon = 30        -- 7=7D, 30=30D, 0=ALL
 local assetsSearch = ""
 
@@ -724,18 +725,18 @@ local function buildLedgerTab(parent)
     bar:SetPoint("TOPRIGHT", -8, -8)
     styleBox(bar, COLORS.bg, COLORS.border)
 
-    local aucBtn = makeButton(bar, "AUCTIONS", 72, 22, function()
+    local aucBtn = makeButton(bar, "AUCTIONS", 68, 22, function()
         ledgerView = "AUCTIONS"
         UI.Refresh()
     end)
     aucBtn:SetPoint("LEFT", 6, 0)
     UI.AttachTooltip(aucBtn, {
         title = "Auction Cashflow & History",
-        lines = { "Every AH sale and purchase captured from your mailbox, with daily inflow/outflow chart." },
+        lines = { "Every AH sale, purchase, and lost deposit captured from your mailbox, with daily inflow/outflow chart." },
     }, "ANCHOR_BOTTOMRIGHT")
     p._aucBtn = aucBtn
 
-    local trdBtn = makeButton(bar, "MY TRADES", 76, 22, function()
+    local trdBtn = makeButton(bar, "MY TRADES", 72, 22, function()
         ledgerView = "TRADES"
         UI.Refresh()
     end)
@@ -749,11 +750,25 @@ local function buildLedgerTab(parent)
     }, "ANCHOR_BOTTOMRIGHT")
     p._trdBtn = trdBtn
 
-    local mobBtn = makeButton(bar, "MOB EV", 60, 22, function()
+    local boomBtn = makeButton(bar, "BOOMERANGS", 84, 22, function()
+        ledgerView = "BOOMERANGS"
+        UI.Refresh()
+    end)
+    boomBtn:SetPoint("LEFT", trdBtn, "RIGHT", 4, 0)
+    UI.AttachTooltip(boomBtn, {
+        title = "Deposits Lost & Boomerang Tracker",
+        lines = {
+            "Tracks every expired or cancelled auction that bounced back to your mailbox and the AH deposits you lost.",
+            "Highlights which items are silently bleeding your gold so you can shorten duration, undercut faster, or vendor/DE them!",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
+    p._boomBtn = boomBtn
+
+    local mobBtn = makeButton(bar, "MOB EV", 56, 22, function()
         ledgerView = "MOBS"
         UI.Refresh()
     end)
-    mobBtn:SetPoint("LEFT", trdBtn, "RIGHT", 4, 0)
+    mobBtn:SetPoint("LEFT", boomBtn, "RIGHT", 4, 0)
     UI.AttachTooltip(mobBtn, {
         title = "Mob Expected Value (Gold per Kill)",
         lines = {
@@ -763,7 +778,7 @@ local function buildLedgerTab(parent)
     }, "ANCHOR_BOTTOMRIGHT")
     p._mobBtn = mobBtn
 
-    local farmBtn = makeButton(bar, "FARM & NODES", 94, 22, function()
+    local farmBtn = makeButton(bar, "FARM & NODES", 88, 22, function()
         ledgerView = "FARM"
         UI.Refresh()
     end)
@@ -814,24 +829,39 @@ local function buildLedgerTab(parent)
     end
 
     local trdSortBtn = makeButton(bar, "PROFIT", 60, 22, function()
-        if ledgerTradeSort == "PROFIT" then
-            ledgerTradeSort = "SPREAD"
-        elseif ledgerTradeSort == "SPREAD" then
-            ledgerTradeSort = "VOL"
+        if ledgerView == "BOOMERANGS" then
+            if ledgerBoomSort == "COST" then
+                ledgerBoomSort = "COUNT"
+            elseif ledgerBoomSort == "COUNT" then
+                ledgerBoomSort = "RECENT"
+            else
+                ledgerBoomSort = "COST"
+            end
         else
-            ledgerTradeSort = "PROFIT"
+            if ledgerTradeSort == "PROFIT" then
+                ledgerTradeSort = "SPREAD"
+            elseif ledgerTradeSort == "SPREAD" then
+                ledgerTradeSort = "VOL"
+            else
+                ledgerTradeSort = "PROFIT"
+            end
         end
         UI.Refresh()
     end)
     trdSortBtn:SetPoint("RIGHT", prev, "LEFT", -4, 0)
-    UI.AttachTooltip(trdSortBtn, {
-        title = "Trade Sort Mode",
-        lines = {
-            "PROFIT = Highest total realized gold profit first.",
-            "SPREAD = Highest % profit margin per item first (two-way flips only).",
-            "VOL = Highest total units bought/sold first.",
-        },
-    })
+    UI.AttachTooltip(trdSortBtn, function()
+        if ledgerView == "BOOMERANGS" then
+            GameTooltip:AddLine("Boomerang Sort Mode", 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("COST = Highest total lost deposit gold first.", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("COUNT = Most times bounced back to your mailbox first.", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("RECENT = Most recently expired or cancelled first.", 0.85, 0.90, 0.95, true)
+        else
+            GameTooltip:AddLine("Trade Sort Mode", 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("PROFIT = Highest total realized gold profit first.", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("SPREAD = Highest % profit margin per item first (two-way flips only).", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("VOL = Highest total units bought/sold first.", 0.85, 0.90, 0.95, true)
+        end
+    end)
     trdSortBtn:Hide()
     p._trdSortBtn = trdSortBtn
 
@@ -902,25 +932,33 @@ local function buildLedgerTab(parent)
     sessBtn:Hide()
     p._sessBtn = sessBtn
 
-    -- 4 KPI cards
+    -- 5 KPI cards (5 shown on AUCTIONS including DEPOSITS LOST; 4 shown on other views)
     local kpiStrip = CreateFrame("Frame", nil, p)
     kpiStrip:SetHeight(52)
     kpiStrip:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -8)
     kpiStrip:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -8)
     p._kpis = {}
-    local kTitles = { "GROSS SALES", "AH SPENT", "NET PROFIT", "AH CUT PAID" }
+    p._kpiCount = 5
+    local kTitles = { "GROSS SALES", "AH SPENT", "NET PROFIT", "AH CUT PAID", "DEPOSITS LOST" }
     local LEDGER_KPI_TIPS = {
         AUCTIONS = {
             { "Gross AH Sales", "Total gold received from sold auctions before subtracting what you bought." },
             { "Total AH Spent", "Total gold spent buying items on the Auction House in this window." },
-            { "Net Cashflow Profit", "Gross Sales minus AH Spent (and 5% AH cut). Negative just means you stocked up on inventory!" },
+            { "Net Cashflow Profit", "Gross Sales minus AH Spent, 5% AH cut, and Lost Deposits. Negative just means you stocked up on inventory!" },
             { "5% Auction House Cut", "Total brokerage fees kept by the Auction House on your completed sales." },
+            { "Deposits Lost (Expired & Cancelled)", "Gold forfeited on auctions that expired or were cancelled and boomeranged back to your mailbox.\nClick this card to open the BOOMERANGS breakdown!" },
         },
         TRADES = {
             { "Items Traded", "Total distinct items bought or sold, and how many were two-way flips (both bought AND sold)." },
             { "Two-Way Flip Net", "Realized profit on items you both bought AND resold on the AH (already net of 5% cut)." },
             { "Average Flip Margin", "Average percentage profit per unit across all your two-way flips." },
             { "Top Flip Item", "Your single most profitable flipped item in this time window." },
+        },
+        BOOMERANGS = {
+            { "Total Deposits Lost", "Total gold burned on expired and cancelled auctions in this time window. (~ indicates vendor/duration estimate for pre-tracked posts.)" },
+            { "Total Boomerangs", "How many times auctions bounced back to your mailbox (Expired + Cancelled)." },
+            { "Worst Offender", "The single item burning the most gold in forfeited deposits — prime candidate for 12h posts, faster undercuts, or vendoring/DE!" },
+            { "Avg Deposit / Return", "Average copper burned each time an auction boomerangs back to your mailbox." },
         },
         MOBS = {
             { "Mobs Tracked (Calibrated)", "Total distinct monsters logged. 'cal' = mobs with 10+ kills (reliable gold/kill average)." },
@@ -935,10 +973,10 @@ local function buildLedgerTab(parent)
             { "Best Node / Vein", "Highest average AH gold value earned per single vein or herb gather." },
         },
     }
-    for i = 1, 4 do
+    for i = 1, 5 do
         local c = CreateFrame("Frame", nil, kpiStrip, "BackdropTemplate")
         c:EnableMouse(true)
-        styleBox(c, COLORS.bg, COLORS.border)
+        styleBox(c, COLORS.bg, (i == 5) and { 0.52, 0.22, 0.24, 1 } or COLORS.border)
         local ct = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         ct:SetPoint("TOPLEFT", 8, -5)
         ct:SetFont(STANDARD_TEXT_FONT, 9, "")
@@ -946,7 +984,7 @@ local function buildLedgerTab(parent)
         ct:SetText(kTitles[i])
         local cv = c:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         cv:SetPoint("BOTTOMLEFT", 8, 7)
-        cv:SetFont(STANDARD_TEXT_FONT, 13, "OUTLINE")
+        cv:SetFont(STANDARD_TEXT_FONT, 12, "OUTLINE")
         c._title = ct
         c._val = cv
         local cardIdx = i
@@ -958,18 +996,31 @@ local function buildLedgerTab(parent)
                 GameTooltip:AddLine(pair[2], 0.85, 0.90, 0.95, true)
             end
         end, "ANCHOR_BOTTOMRIGHT")
+        if i == 5 then
+            c:SetScript("OnMouseUp", function()
+                ledgerView = "BOOMERANGS"
+                UI.Refresh()
+            end)
+        end
         p._kpis[i] = c
     end
     local function layoutKpis()
         local sw = kpiStrip:GetWidth()
         if not sw or sw < 100 then return end
-        local cw = (sw - 18) / 4
-        for i = 1, 4 do
-            p._kpis[i]:ClearAllPoints()
-            p._kpis[i]:SetSize(cw, 52)
-            p._kpis[i]:SetPoint("TOPLEFT", kpiStrip, "TOPLEFT", (i - 1) * (cw + 6), 0)
+        local cnt = p._kpiCount or 4
+        local cw = (sw - 6 * (cnt - 1)) / cnt
+        for i = 1, 5 do
+            if i <= cnt then
+                p._kpis[i]:ClearAllPoints()
+                p._kpis[i]:SetSize(cw, 52)
+                p._kpis[i]:SetPoint("TOPLEFT", kpiStrip, "TOPLEFT", (i - 1) * (cw + 6), 0)
+                p._kpis[i]:Show()
+            else
+                p._kpis[i]:Hide()
+            end
         end
     end
+    p._layoutKpis = layoutKpis
     kpiStrip:SetScript("OnSizeChanged", layoutKpis)
     layoutKpis()
 
@@ -992,6 +1043,7 @@ local function buildLedgerTab(parent)
     p._content = content
     p._rows = {}
     p._tradeRows = {}
+    p._boomRows = {}
 
     p:SetScript("OnSizeChanged", function(self)
         local h = self:GetHeight()
@@ -1114,10 +1166,10 @@ local function buildAssetsTab(parent)
     p._kpis = {}
     local aTitles = { "TOTAL NET WORTH", "WALLET GOLD (ALL)", "BAG & BANK ASSETS", "ACTIVE AH ORDERS", "DE SNIPE PROFIT" }
     local assetCardTips = {
-        { "Account Empire Net Worth", "Wallet Gold + Bag & Bank Items + Active AH Listings across all your snapshotted characters." },
+        { "Account Empire Net Worth", "Wallet Gold + Bag/Bank/Mail Assets (net after 5% AH cut) + Active AH Orders (net after 5% cut & market cap)." },
         { "Wallet Gold (All Chars)", "Liquid coin sitting directly in your characters' pockets." },
-        { "Bag & Bank Inventory Value", "Estimated AH value of tradeable items stored in your bags and banks." },
-        { "Active Auction Orders", "Total buyout value of auctions you currently have listed on the AH." },
+        { "Bag & Bank Inventory Value (Net)", "Honest liquidation value of tradeable items in bags, banks, and mail — live AH price minus the 5% AH cut (or vendor floor if higher)." },
+        { "Active Auction Orders (Net)", "Expected mailbox payout from listed auctions after the 5% AH cut (undercut listings are capped at live market price; see ORDERS tab for gross buyout)." },
     }
     for i = 1, 5 do
         local c = CreateFrame("Frame", nil, kpiStrip, "BackdropTemplate")
@@ -1245,6 +1297,51 @@ local function onTradeRowClick(self)
     end
 end
 
+local function onBoomRowEnter(self)
+    local it = self._boomData
+    if not it then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if it.itemID and GameTooltip.SetItemByID then
+        GameTooltip:SetItemByID(it.itemID)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Boomerang & Lost Deposit Record:", 0.96, 0.36, 0.36)
+    else
+        GameTooltip:AddLine((it.name or "Item") .. "  (Boomerang Record)", 0.96, 0.36, 0.36)
+    end
+    GameTooltip:AddDoubleLine("Times Returned to Mailbox:",
+        string.format("%dx  (%d expired · %d cancelled)", it.count or 0, it.expiredCount or 0, it.cancelledCount or 0),
+        0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+    GameTooltip:AddDoubleLine("Total Units Returned:", AM.Core.FormatQty(it.totalQty or 0), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+    local estTag = it.hasEstimated and " (includes est.)" or " (exact)"
+    GameTooltip:AddDoubleLine("Total Deposits Lost:", "-" .. AM.Core.FormatGold(it.totalDeposit or 0) .. estTag,
+        0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
+    GameTooltip:AddDoubleLine("Avg Deposit / Return:", AM.Core.FormatGold(it.avgDeposit or 0),
+        0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+    if it.curPrice and it.curPrice > 0 then
+        GameTooltip:AddDoubleLine("Current Cheapest AH:", AM.Core.FormatGold(it.curPrice), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+        if it.depositPctOfUnit and it.depositPctOfUnit >= 25 then
+            GameTooltip:AddLine(" ", 1, 1, 1)
+            GameTooltip:AddLine(string.format("Warning: Lost deposits equal %.0f%% of one unit's AH price — consider 12h posts, faster undercuts, or vendoring/DE!", it.depositPctOfUnit), 0.96, 0.62, 0.04, true)
+        end
+    end
+    if it.lastT and it.lastT > 0 then
+        GameTooltip:AddDoubleLine("Last Boomeranged:", AM.Core.FormatTimeShort(it.lastT), 0.58, 0.64, 0.72, 0.75, 0.82, 0.90)
+    end
+    if it.itemID then
+        GameTooltip:AddLine("Click row to inspect this item's Market chart.", 0.52, 0.62, 0.72)
+    end
+    GameTooltip:Show()
+end
+
+local function onBoomRowClick(self)
+    local it = self._boomData
+    if it and it.itemID then
+        state.selectedKey = it.itemID
+        state.activeTab = "MARKET"
+        UI.Refresh()
+    end
+end
+
 local function onDECardEnter(self)
     local deSum = self._deSum
     if not deSum then return end
@@ -1290,26 +1387,162 @@ end
 
 local function refreshLedger(p)
     local isTrd  = (ledgerView == "TRADES")
+    local isBoom = (ledgerView == "BOOMERANGS")
     local isMobs = (ledgerView == "MOBS")
     local isFarm = (ledgerView == "FARM")
-    local isAuc  = (not isTrd) and (not isMobs) and (not isFarm)
+    local isAuc  = (not isTrd) and (not isBoom) and (not isMobs) and (not isFarm)
     p._aucBtn:SetActive(isAuc)
     if p._trdBtn then p._trdBtn:SetActive(isTrd) end
+    if p._boomBtn then p._boomBtn:SetActive(isBoom) end
     p._mobBtn:SetActive(isMobs)
     p._farmBtn:SetActive(isFarm)
-    local showTimeFilter = isAuc or isTrd
+    local showTimeFilter = isAuc or isTrd or isBoom
     p._charBtn:SetShown(showTimeFilter)
     for _, b in pairs(p._hBtns) do b:SetShown(showTimeFilter) end
-    if p._trdSortBtn then p._trdSortBtn:SetShown(isTrd) end
+    if p._trdSortBtn then p._trdSortBtn:SetShown(isTrd or isBoom) end
     p._mobFilterBtn:SetShown(isMobs)
     if p._mobPruneBtn then p._mobPruneBtn:SetShown(isMobs) end
     p._sessBtn:SetShown(isFarm)
+
+    local desiredKpis = isAuc and 5 or 4
+    if p._kpiCount ~= desiredKpis then
+        p._kpiCount = desiredKpis
+        if p._layoutKpis then p._layoutKpis() end
+    end
 
     local rowW = math.max(660, (p._scroll:GetWidth() or 760) - 6)
     p._content:SetWidth(rowW)
 
     if p._tradeRows then
         for _, r in ipairs(p._tradeRows) do r:Hide() end
+    end
+    if p._boomRows then
+        for _, r in ipairs(p._boomRows) do r:Hide() end
+    end
+
+    if isBoom then
+        for _, r in ipairs(p._rows) do r:Hide() end
+        p._subLbl:SetText("Expired & cancelled auctions + deposits lost")
+        p._charBtn._label:SetText(ledgerCharFilter == "ALL" and "ALL CHARS" or ledgerCharFilter)
+        for d, b in pairs(p._hBtns) do b:SetActive(d == ledgerHorizon) end
+        if p._trdSortBtn then
+            p._trdSortBtn._label:SetText(ledgerBoomSort)
+            p._trdSortBtn:SetActive(true)
+        end
+        p._chart:Hide()
+        p._scroll:ClearAllPoints()
+        p._scroll:SetPoint("TOPLEFT", p._kpiStrip, "BOTTOMLEFT", 0, -8)
+        p._scroll:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -28, 8)
+
+        local rep = (AM.Ledger and AM.Ledger.GetLostDepositsReport)
+            and AM.Ledger.GetLostDepositsReport(ledgerHorizon, ledgerCharFilter, ledgerBoomSort)
+            or { items = {}, totalLost = 0, totalCount = 0, expiredCount = 0, cancelledCount = 0, avgPerReturn = 0 }
+
+        p._kpis[1]._title:SetText("DEPOSITS LOST")
+        p._kpis[1]._val:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
+        local estPre = (rep.hasEstimated and rep.totalLost > 0) and "~" or ""
+        p._kpis[1]._val:SetText(rep.totalLost > 0 and ("-" .. estPre .. AM.Core.FormatGold(rep.totalLost, true)) or "0c")
+
+        p._kpis[2]._title:SetText("BOOMERANGS")
+        p._kpis[2]._val:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+        p._kpis[2]._val:SetText(string.format("%d  |cff64748b(%d exp · %d canc)|r", rep.totalCount or 0, rep.expiredCount or 0, rep.cancelledCount or 0))
+
+        p._kpis[3]._title:SetText("WORST OFFENDER")
+        if rep.worstItem then
+            p._kpis[3]._val:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
+            local wn = rep.worstItem.name or "?"
+            if #wn > 15 then wn = wn:sub(1, 12) .. "..." end
+            p._kpis[3]._val:SetText(string.format("%s (-%s)", wn, AM.Core.FormatGold(rep.worstItem.totalDeposit or 0, true)))
+        else
+            p._kpis[3]._val:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            p._kpis[3]._val:SetText("--")
+        end
+
+        p._kpis[4]._title:SetText("AVG LOSS / RETURN")
+        p._kpis[4]._val:SetTextColor(COLORS.cyan[1], COLORS.cyan[2], COLORS.cyan[3], 1)
+        p._kpis[4]._val:SetText((rep.avgPerReturn and rep.avgPerReturn > 0) and AM.Core.FormatGold(rep.avgPerReturn, true) or "--")
+
+        local items = rep.items or {}
+        if #items == 0 then
+            local r = ensureLedgerRow(p, 1, rowW)
+            r:SetSize(rowW, 28)
+            styleBox(r, COLORS.bg, COLORS.border)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, 0)
+            r._txt:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._txt:SetText("No expired or cancelled auctions logged in this window. Open your mailbox after returns to track lost deposits!")
+            r._amt:SetText("")
+            r._del:Hide()
+            r:SetScript("OnEnter", nil)
+            r:SetScript("OnLeave", nil)
+            r:Show()
+            p._content:SetHeight(32)
+            return
+        end
+
+        local shown = math.min(#items, 120)
+        local cntX = math.max(240, math.floor(rowW * 0.40))
+        local avgX = math.max(440, math.floor(rowW * 0.68))
+        for i = 1, shown do
+            local it = items[i]
+            local r = p._boomRows[i]
+            if not r then
+                r = CreateFrame("Button", nil, p._content, "BackdropTemplate")
+                r:SetSize(rowW, 30)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(20, 20)
+                r._ico:SetPoint("LEFT", 6, 0)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("LEFT", r._ico, "RIGHT", 8, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetHeight(14)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._cnt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._cnt:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._avg = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._avg:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._lost = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._lost:SetPoint("RIGHT", -8, 0)
+                r._lost:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r:EnableMouse(true)
+                r:SetScript("OnEnter", onBoomRowEnter)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                r:SetScript("OnClick", onBoomRowClick)
+                p._boomRows[i] = r
+            end
+            r._boomData = it
+            r:SetSize(rowW, 30)
+            local heavy = (it.count >= 5) or (it.depositPctOfUnit and it.depositPctOfUnit >= 25)
+            styleBox(r, COLORS.bg, heavy and COLORS.crimson or ((it.count >= 3) and COLORS.amber or COLORS.border))
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 32)
+            r._name:ClearAllPoints()
+            r._name:SetPoint("LEFT", r._ico, "RIGHT", 8, 0)
+            r._name:SetWidth(math.max(120, cntX - 42))
+            r._cnt:ClearAllPoints()
+            r._cnt:SetPoint("LEFT", r, "LEFT", cntX, 0)
+            r._avg:ClearAllPoints()
+            r._avg:SetPoint("LEFT", r, "LEFT", avgX, 0)
+
+            r._ico:SetTexture(it.icon or 134400)
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(string.format("|cff64748b#%d|r  %s", i, it.name or "?"))
+
+            r._cnt:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+            r._cnt:SetText(string.format("%dx |cff64748b(%de · %dc · %su)|r",
+                it.count or 0, it.expiredCount or 0, it.cancelledCount or 0, AM.Core.FormatQty(it.totalQty or 0)))
+
+            r._avg:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+            r._avg:SetText((it.avgDeposit and it.avgDeposit > 0) and (AM.Core.FormatGold(it.avgDeposit, true) .. " / post") or "--")
+
+            r._lost:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
+            local tilde = it.hasEstimated and "~" or ""
+            r._lost:SetText("-" .. tilde .. AM.Core.FormatGold(it.totalDeposit or 0, true))
+            r:Show()
+        end
+        p._content:SetHeight(math.max(1, shown * 32))
+        return
     end
 
     if isTrd then
@@ -1553,6 +1786,26 @@ local function refreshLedger(p)
                 })
             end
         end
+        if AM.RouteOptimizer and AM.RouteOptimizer.GetRankedZoneRoutes then
+            local routes = AM.RouteOptimizer.GetRankedZoneRoutes("ALL")
+            table.insert(lines, { isHeader = true, left = "OPTIMAL ZONE FARM LOOPS  |cff64748b(Click LOOP on World Map or /am loop to draw circuit)|r", right = "" })
+            if #routes == 0 then
+                table.insert(lines, { isMuted = true, left = "  Mine or pick 3+ nodes in any zone to calculate your shortest non-crossing loop.", right = "" })
+            else
+                for rIdx = 1, math.min(#routes, 6) do
+                    local rt = routes[rIdx]
+                    local pvpTag = ""
+                    if rt.pvpDanger and rt.pvpDanger.recentSightings > 0 then
+                        pvpTag = string.format("  |cfff87171[PvP: %d]|r", rt.pvpDanger.recentSightings)
+                    end
+                    table.insert(lines, {
+                        left = string.format("|cff64748b#%d|r  %s  [|cff38bdf8%d spots|r]%s", rIdx, rt.zoneName, rt.nodeCount, pvpTag),
+                        right = (rt.estLapValue > 0) and ("~" .. AM.Core.FormatGold(rt.estLapValue, true) .. " / lap") or (rt.nodeCount .. " nodes"),
+                        color = COLORS.emerald,
+                    })
+                end
+            end
+        end
 
         for _, r in ipairs(p._rows) do r:Hide() end
         local shown = math.min(#lines, 80)
@@ -1722,8 +1975,9 @@ local function refreshLedger(p)
     p._kpis[2]._title:SetText("AH SPENT")
     p._kpis[3]._title:SetText("NET PROFIT")
     p._kpis[4]._title:SetText("AH CUT PAID")
+    if p._kpis[5] then p._kpis[5]._title:SetText("DEPOSITS LOST") end
 
-    local an = AM.Stats.AnalyzeLedger(AM.region.ledger.txs, ledgerHorizon, ledgerCharFilter)
+    local an = AM.Stats.AnalyzeLedger(AM.region.ledger.txs, ledgerHorizon, ledgerCharFilter, AM.region.ledger.lostDeposits)
     p._kpis[1]._val:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
     p._kpis[1]._val:SetText(AM.Core.FormatGold(an.grossSales))
     p._kpis[2]._val:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
@@ -1733,6 +1987,16 @@ local function refreshLedger(p)
     p._kpis[3]._val:SetText((an.netProfit >= 0 and "+" or "") .. AM.Core.FormatGold(an.netProfit))
     p._kpis[4]._val:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
     p._kpis[4]._val:SetText(AM.Core.FormatGold(an.totalCut))
+    if p._kpis[5] then
+        local dl = an.totalDepositsLost or 0
+        local dc = (dl > 0) and COLORS.crimson or COLORS.muted
+        p._kpis[5]._val:SetTextColor(dc[1], dc[2], dc[3], 1)
+        if (an.boomerangCount or 0) > 0 then
+            p._kpis[5]._val:SetText(string.format("-%s |cff64748b(%dx)|r", AM.Core.FormatGold(dl, true), an.boomerangCount))
+        else
+            p._kpis[5]._val:SetText("0c")
+        end
+    end
 
     p._chart:SetCashflow(an.buckets)
 

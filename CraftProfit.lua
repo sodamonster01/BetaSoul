@@ -300,7 +300,8 @@ local function evaluateReagentList(recipeKey, name, outItemID, outQty, reagentSp
             local p, isVend = getReagentUnitPrice(rID)
             local rName = AM.Core.GetItemInfo(rID) or rs.name or ("Item #" .. tostring(rID))
             local owned = (AM.Ledger and AM.Ledger.GetOwnedSummary) and AM.Ledger.GetOwnedSummary(rID) or nil
-            local ownCnt = (owned and owned.total) or 0
+            -- Only count bags + bank stock as craftable (exclude units already posted on the AH)
+            local ownCnt = owned and math.max(0, (owned.total or 0) - (owned.ahTotal or 0)) or 0
             local canMake = math.floor(ownCnt / rQty)
             if craftableAlts == nil or canMake < craftableAlts then
                 craftableAlts = canMake
@@ -462,6 +463,248 @@ function CraftProfit.GetKnownCraftSummary(itemID)
     if not ev or ev.profit == nil then return nil end
     ev.crafter = rec.crafter or ""
     return ev
+end
+
+-- =========================================================================
+-- 3.0-D CROSS-ALT ARBITRAGE ENGINE: 3:1 ESSENCE + SMELTS + ALL-ALT CRAFTS
+-- Plus Make-vs-Buy Shopping List (owned cross-alt stock vs AH buy shortfall)
+-- =========================================================================
+local ESSENCE_PAIRS = {
+    { lesser = 10938, greater = 10939, label = "Magic Essence" },
+    { lesser = 10998, greater = 11082, label = "Astral Essence" },
+    { lesser = 11134, greater = 11135, label = "Mystic Essence" },
+    { lesser = 11174, greater = 11175, label = "Nether Essence" },
+    { lesser = 16202, greater = 16203, label = "Eternal Essence" },
+}
+
+local function buildShoppingBreakdown(reagents)
+    local list = {}
+    local buyOutlay = 0
+    local missingAny = false
+    local firstBuyID, firstBuyName = nil, nil
+    for _, rg in ipairs(reagents or {}) do
+        local need = math.max(1, tonumber(rg.qty) or 1)
+        local own = math.max(0, tonumber(rg.owned) or 0)
+        local toBuy = math.max(0, need - own)
+        local uPrice = tonumber(rg.unitPrice) or 0
+        local bCost = toBuy * uPrice
+        buyOutlay = buyOutlay + bCost
+        if toBuy > 0 then
+            missingAny = true
+            if not firstBuyID and not rg.isVendor then
+                firstBuyID = rg.id
+                firstBuyName = rg.name
+            end
+        end
+        -- Make-vs-Buy check: if reagent is a smelted bar whose raw ore is cheaper than buying the bar
+        local makeHint = nil
+        local bInfo = BAR_TO_ORE[rg.id]
+        if bInfo and uPrice > 0 then
+            local oreP = AM.Core and AM.Core.GetBestKnownPrice and AM.Core.GetBestKnownPrice(bInfo.oreID) or nil
+            if oreP and oreP > 0 and oreP < uPrice then
+                local oreName = AM.Core.GetItemInfo(bInfo.oreID) or "Raw Ore"
+                makeHint = { oreID = bInfo.oreID, oreName = oreName, savePerUnit = uPrice - oreP }
+            end
+        end
+        table.insert(list, {
+            id = rg.id,
+            name = rg.name,
+            need = need,
+            own = own,
+            toBuy = toBuy,
+            unitPrice = uPrice,
+            buyCost = bCost,
+            isVendor = rg.isVendor and true or false,
+            makeHint = makeHint,
+        })
+    end
+    return list, buyOutlay, missingAny, firstBuyID, firstBuyName
+end
+
+-- Instant 3:1 Enchanting Essence split & combine arbitrage (zero cooldown, zero profession needed!)
+function CraftProfit.GetEssenceArbitrage(minProfit, minRoiPct)
+    local out = {}
+    if not AM.Core or not AM.Core.GetBestKnownPrice then return out end
+    minProfit = minProfit or 100
+    minRoiPct = minRoiPct or 5
+
+    for _, pair in ipairs(ESSENCE_PAIRS) do
+        local lP = AM.Core.GetBestKnownPrice(pair.lesser)
+        local gP = AM.Core.GetBestKnownPrice(pair.greater)
+        if lP and lP > 0 and gP and gP > 0 then
+            local lName = AM.Core.GetItemInfo(pair.lesser) or ("Lesser " .. pair.label)
+            local gName = AM.Core.GetItemInfo(pair.greater) or ("Greater " .. pair.label)
+
+            -- Direction 1: Combine 3 Lesser -> 1 Greater
+            local combCost = lP * 3
+            local combNet = math.floor(gP * 0.95)
+            local combProfit = combNet - combCost
+            local combRoi = (combCost > 0) and ((combProfit / combCost) * 100) or 0
+            if combProfit >= minProfit and combRoi >= minRoiPct then
+                local ownL = (AM.Ledger and AM.Ledger.GetOwnedSummary) and AM.Ledger.GetOwnedSummary(pair.lesser) or nil
+                local availL = ownL and math.max(0, (ownL.total or 0) - (ownL.ahTotal or 0)) or 0
+                local rgs = { { id = pair.lesser, name = lName, qty = 3, unitPrice = lP, totalCost = combCost, isVendor = false, owned = availL } }
+                local shop, buyOut, miss, firstID, firstNm = buildShoppingBreakdown(rgs)
+                table.insert(out, {
+                    kind = "ESSENCE",
+                    actionTag = "3:1 COMBINE",
+                    name = "Combine -> " .. gName,
+                    outItemID = pair.greater,
+                    outIcon = AM.Core.GetItemIcon(pair.greater),
+                    outQty = 1,
+                    crafter = "Any Char",
+                    prof = "Essence 3:1",
+                    matCost = combCost,
+                    outAH = gP,
+                    outNet = combNet,
+                    profit = combProfit,
+                    roiPct = combRoi,
+                    craftableAlts = math.floor(availL / 3),
+                    reagents = rgs,
+                    shoppingList = shop,
+                    buyOutlay = buyOut,
+                    needsBuy = miss,
+                    firstBuyID = firstID or pair.lesser,
+                    firstBuyName = firstNm or lName,
+                })
+            end
+
+            -- Direction 2: Split 1 Greater -> 3 Lesser
+            local splitCost = gP
+            local splitNet = math.floor((lP * 3) * 0.95)
+            local splitProfit = splitNet - splitCost
+            local splitRoi = (splitCost > 0) and ((splitProfit / splitCost) * 100) or 0
+            if splitProfit >= minProfit and splitRoi >= minRoiPct then
+                local ownG = (AM.Ledger and AM.Ledger.GetOwnedSummary) and AM.Ledger.GetOwnedSummary(pair.greater) or nil
+                local availG = ownG and math.max(0, (ownG.total or 0) - (ownG.ahTotal or 0)) or 0
+                local rgs = { { id = pair.greater, name = gName, qty = 1, unitPrice = gP, totalCost = splitCost, isVendor = false, owned = availG } }
+                local shop, buyOut, miss, firstID, firstNm = buildShoppingBreakdown(rgs)
+                table.insert(out, {
+                    kind = "ESSENCE",
+                    actionTag = "1:3 SPLIT",
+                    name = "Split -> 3x " .. lName,
+                    outItemID = pair.lesser,
+                    outIcon = AM.Core.GetItemIcon(pair.lesser),
+                    outQty = 3,
+                    crafter = "Any Char",
+                    prof = "Essence 3:1",
+                    matCost = splitCost,
+                    outAH = lP,
+                    outNet = splitNet,
+                    profit = splitProfit,
+                    roiPct = splitRoi,
+                    craftableAlts = availG,
+                    reagents = rgs,
+                    shoppingList = shop,
+                    buyOutlay = buyOut,
+                    needsBuy = miss,
+                    firstBuyID = firstID or pair.greater,
+                    firstBuyName = firstNm or gName,
+                })
+            end
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.profit ~= b.profit then return a.profit > b.profit end
+        return (a.roiPct or 0) > (b.roiPct or 0)
+    end)
+    return out
+end
+
+-- Unified Account-Wide Craft, Smelt & 3:1 Essence Arbitrage Scanner
+function CraftProfit.GetAccountArbitrage(opts)
+    opts = opts or {}
+    local minProfit = opts.minProfit or 100 -- 1s default
+    local minRoiPct = opts.minRoiPct or 5
+    local out = {}
+    local seen = {}
+
+    -- 1) 3:1 Enchanting Essence split/combine plays
+    for _, op in ipairs(CraftProfit.GetEssenceArbitrage(minProfit, minRoiPct)) do
+        local sk = op.actionTag .. ":" .. tostring(op.outItemID)
+        seen[sk] = true
+        table.insert(out, op)
+    end
+
+    -- 2) Built-in Mining Smelts (1:1 ores + Bronze + Steel alloys)
+    local builtInSmelts = {}
+    for oreID, info in pairs(ORE_TO_BAR) do
+        table.insert(builtInSmelts, {
+            outID = info.barID,
+            name = "Smelt " .. info.barName,
+            outQty = info.barQty or 1,
+            reagents = { { id = oreID, qty = info.oreQty or 1 } },
+        })
+    end
+    table.insert(builtInSmelts, {
+        outID = ITEM_BRONZE_BAR,
+        name = "Smelt Bronze Bar",
+        outQty = 2,
+        reagents = { { id = ITEM_COPPER_BAR, qty = 1 }, { id = ITEM_TIN_BAR, qty = 1 } },
+    })
+    table.insert(builtInSmelts, {
+        outID = ITEM_STEEL_BAR,
+        name = "Smelt Steel Bar",
+        outQty = 1,
+        reagents = { { id = ITEM_IRON_BAR, qty = 1 }, { id = ITEM_COAL, qty = 1 } },
+    })
+
+    for _, sm in ipairs(builtInSmelts) do
+        local ev = evaluateReagentList(nil, sm.name, sm.outID, sm.outQty, sm.reagents, "Smelting", false, false)
+        if ev and ev.profit and ev.profit >= minProfit and (ev.roiPct or 0) >= minRoiPct then
+            local sk = "SMELT:" .. tostring(sm.outID)
+            if not seen[sk] then
+                seen[sk] = true
+                local shop, buyOut, miss, firstID, firstNm = buildShoppingBreakdown(ev.reagents)
+                ev.kind = "SMELT"
+                ev.actionTag = "SMELT"
+                ev.crafter = "Miner"
+                ev.shoppingList = shop
+                ev.buyOutlay = buyOut
+                ev.needsBuy = miss
+                ev.firstBuyID = firstID or (ev.reagents[1] and ev.reagents[1].id)
+                ev.firstBuyName = firstNm or (ev.reagents[1] and ev.reagents[1].name)
+                table.insert(out, ev)
+            end
+        end
+    end
+
+    -- 3) All learned recipes scanned across ALL characters (AM.region.knownCrafts)
+    if AM.region and type(AM.region.knownCrafts) == "table" then
+        for outItemID, rec in pairs(AM.region.knownCrafts) do
+            if type(outItemID) == "number" and type(rec) == "table" and type(rec.reagents) == "table" and #rec.reagents > 0 then
+                local skSmelt = "SMELT:" .. tostring(outItemID)
+                if not seen[skSmelt] then
+                    local ev = evaluateReagentList(nil, rec.name, outItemID, rec.outQty or 1, rec.reagents, rec.prof, false, false)
+                    if ev and ev.profit and ev.profit >= minProfit and (ev.roiPct or 0) >= minRoiPct then
+                        local shop, buyOut, miss, firstID, firstNm = buildShoppingBreakdown(ev.reagents)
+                        ev.kind = "CRAFT"
+                        ev.actionTag = (rec.prof and rec.prof ~= "") and rec.prof:upper():sub(1, 7) or "CRAFT"
+                        ev.crafter = (rec.crafter and rec.crafter ~= "") and rec.crafter or "Alt"
+                        ev.shoppingList = shop
+                        ev.buyOutlay = buyOut
+                        ev.needsBuy = miss
+                        ev.firstBuyID = firstID or (ev.reagents[1] and ev.reagents[1].id)
+                        ev.firstBuyName = firstNm or (ev.reagents[1] and ev.reagents[1].name)
+                        table.insert(out, ev)
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(out, function(a, b)
+        if a.profit ~= b.profit then return a.profit > b.profit end
+        return (a.roiPct or 0) > (b.roiPct or 0)
+    end)
+
+    if #out > 60 then
+        local trimmed = {}
+        for i = 1, 60 do trimmed[i] = out[i] end
+        return trimmed
+    end
+    return out
 end
 
 -- Scan all recipes in the currently open Profession window & return ranked profit list

@@ -188,6 +188,30 @@ local function isTradeGoodCommodity(itemID)
     return classID == 7
 end
 
+-- Build a compact ascending price ladder (top N distinct price tiers) for Order Book Depth & Wall Buyout views
+function Scanner.BuildCompactLadder(rawBook, maxTiers)
+    if type(rawBook) ~= "table" or #rawBook == 0 then return nil end
+    maxTiers = maxTiers or 10
+    table.sort(rawBook, function(a, b) return (a.p or 0) < (b.p or 0) end)
+    local tiers = {}
+    local tCount = 0
+    for i = 1, #rawBook do
+        local row = rawBook[i]
+        local p = row and row.p
+        local q = row and row.q
+        if type(p) == "number" and p > 0 and type(q) == "number" and q > 0 then
+            if tCount > 0 and tiers[tCount].p == p then
+                tiers[tCount].q = tiers[tCount].q + q
+            else
+                if tCount >= maxTiers then break end
+                tCount = tCount + 1
+                tiers[tCount] = { p = p, q = q }
+            end
+        end
+    end
+    return (tCount > 0) and tiers or nil
+end
+
 -- Live order-book Air-Gap / Wall-Reset detector for commodities (ignores historical median completely).
 -- Finds a cheap undercut pocket (<= 35% of live supply) with a >= 10% price gap to the next wall
 -- where bulk supply (50% book median) sits at/above that wall and scooping + relisting 1c under the wall
@@ -281,6 +305,8 @@ local function processCommodityResults(itemID)
     if numRows == 0 or totalQty == 0 then return false end
 
     local minPrice = nil
+    local secondMin = nil
+    local topPriceQty = 0
     local cumQty = 0
     local q25Target = totalQty * 0.25
     local q50Target = totalQty * 0.50
@@ -289,7 +315,7 @@ local function processCommodityResults(itemID)
     local top5Qty = 0
     local top5Cap = nil
     local collectGap = isTradeGoodCommodity(itemID)
-    local book = collectGap and {} or nil
+    local book = {}
 
     for i = 1, numRows do
         local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
@@ -297,6 +323,14 @@ local function processCommodityResults(itemID)
             if not minPrice then
                 minPrice = info.unitPrice
                 top5Cap = minPrice * 1.05
+                if info.quantity >= 2 then
+                    secondMin = info.unitPrice
+                end
+            elseif not secondMin then
+                secondMin = info.unitPrice
+            end
+            if info.unitPrice == minPrice then
+                topPriceQty = topPriceQty + info.quantity
             end
             if info.unitPrice <= top5Cap then
                 top5Qty = top5Qty + info.quantity
@@ -305,35 +339,39 @@ local function processCommodityResults(itemID)
             if not p25 and cumQty >= q25Target then p25 = info.unitPrice end
             if not med and cumQty >= q50Target then med = info.unitPrice end
             if not p75 and cumQty >= q75Target then p75 = info.unitPrice end
-            if book then
-                table.insert(book, { p = info.unitPrice, q = info.quantity })
-            end
+            table.insert(book, { p = info.unitPrice, q = info.quantity })
         end
     end
 
     if not minPrice then return false end
     local nowTs = time()
-    local gap = book and Scanner.ComputeCommodityAirGap(book, totalQty, numRows, nowTs) or nil
+    local gap = collectGap and Scanner.ComputeCommodityAirGap(book, totalQty, numRows, nowTs) or nil
+    local ladder = Scanner.BuildCompactLadder(book, 10)
     if AM.region and AM.region.realmLatest then
         local prev = AM.region.realmLatest[itemID]
         AM.region.realmLatest[itemID] = {
             min = minPrice,
+            secondMin = secondMin or minPrice,
+            topPriceQty = topPriceQty,
             qty = totalQty,
             listings = numRows,
             t = nowTs,
             name = prev and prev.name or nil,
             gap = gap,
+            ladder = ladder,
         }
     end
     AM.Core.RecordSnapshot(itemID, {
         t = nowTs,
         min = minPrice,
+        secondMin = secondMin or minPrice,
         p25 = p25 or minPrice,
         med = med or minPrice,
         p75 = p75 or med or minPrice,
         qty = totalQty,
         top5Qty = top5Qty,
         listings = numRows,
+        hasDepth = true,
     })
     return true
 end
@@ -345,6 +383,7 @@ local function processItemResults(itemKey)
     if numRows == 0 then return false end
 
     local prices = {}
+    local book = {}
     local totalQty = 0
     for i = 1, numRows do
         local info = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
@@ -357,6 +396,7 @@ local function processItemResults(itemKey)
             if price and price > 0 then
                 local unit = math.floor(price / math.max(1, qty) + 0.5)
                 table.insert(prices, unit)
+                table.insert(book, { p = unit, q = qty })
                 totalQty = totalQty + qty
             end
         end
@@ -371,12 +411,25 @@ local function processItemResults(itemKey)
         if prices[i] <= top5Cap then top5Qty = top5Qty + 1 end
     end
 
+    local secondMin = prices[2] or minPrice
+    local ladder = Scanner.BuildCompactLadder(book, 10)
     if AM.region and AM.region.realmLatest then
-        AM.region.realmLatest[itemKey.itemID] = { min = minPrice, qty = totalQty, listings = #prices, t = time() }
+        local prev = AM.region.realmLatest[itemKey.itemID]
+        AM.region.realmLatest[itemKey.itemID] = {
+            min = minPrice,
+            secondMin = secondMin,
+            qty = totalQty,
+            listings = #prices,
+            t = time(),
+            name = prev and prev.name or nil,
+            gap = prev and prev.gap or nil,
+            ladder = ladder,
+        }
     end
     AM.Core.RecordSnapshot(itemKey.itemID, {
         t = time(),
         min = minPrice,
+        secondMin = secondMin,
         p25 = AM.Stats.Quantile(prices, 0.25) or minPrice,
         med = AM.Stats.Quantile(prices, 0.50) or minPrice,
         p75 = AM.Stats.Quantile(prices, 0.75) or minPrice,
@@ -432,12 +485,24 @@ local function processBrowseFallback(targetItemID)
 
     if not minPrice then return false end
     table.sort(prices)
+    local secondMin = prices[2] or minPrice
     if AM.region and AM.region.realmLatest then
-        AM.region.realmLatest[targetItemID] = { min = minPrice, qty = totalQty, listings = listings, t = time() }
+        local prev = AM.region.realmLatest[targetItemID]
+        AM.region.realmLatest[targetItemID] = {
+            min = minPrice,
+            secondMin = secondMin,
+            qty = totalQty,
+            listings = listings,
+            t = time(),
+            name = prev and prev.name or nil,
+            gap = prev and prev.gap or nil,
+            ladder = prev and prev.ladder or nil,
+        }
     end
     AM.Core.RecordSnapshot(targetItemID, {
         t = time(),
         min = minPrice,
+        secondMin = secondMin,
         p25 = AM.Stats.Quantile(prices, 0.25) or minPrice,
         med = AM.Stats.Quantile(prices, 0.50) or minPrice,
         p75 = AM.Stats.Quantile(prices, 0.75) or minPrice,
@@ -525,19 +590,6 @@ function Scanner.StopScan()
     if state.scanning then
         finishScan("AH OPEN")
     end
-end
-
-function Scanner.ScanItemList(itemIDs)
-    if not state.ahOpen then
-        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first to scan bag items.")
-        return
-    end
-    if state.scanning or state.fullScanning or not itemIDs or #itemIDs == 0 then return end
-    state.queue = {}
-    for _, id in ipairs(itemIDs) do table.insert(state.queue, id) end
-    state.index = 1
-    state.scanning = true
-    Scanner._sendNext()
 end
 
 -- =========================================================================
@@ -725,8 +777,12 @@ local function beginReplicateProcessing()
                 st.q[idx] = rec.qty or 1
             end
             local gap = nil
-            if rec.isTG and rec.book then
-                gap = Scanner.ComputeCommodityAirGap(rec.book, rec.qty, rec.listings, now)
+            local ladder = nil
+            if rec.book and #rec.book > 0 then
+                if rec.isTG then
+                    gap = Scanner.ComputeCommodityAirGap(rec.book, rec.qty, rec.listings, now)
+                end
+                ladder = Scanner.BuildCompactLadder(rec.book, 10)
             end
             latest[itemID] = {
                 min = rec.min,
@@ -736,6 +792,7 @@ local function beginReplicateProcessing()
                 t = now,
                 name = rec.name or (prev and prev.name) or nil,
                 gap = gap,
+                ladder = ladder,
             }
         end
 
@@ -780,7 +837,7 @@ local function beginReplicateProcessing()
                     top5Qty = top5Qty,
                     listings = rec.listings,
                     hasDepth = hasDepth,
-                })
+                }, true)
                 updatedWatched = updatedWatched + 1
             end
         end
@@ -964,20 +1021,58 @@ end
 
 function Scanner.ScanItemList(idList)
     if not state.ahOpen then
-        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first to scan Essentials.")
+        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first to scan items.")
         return
     end
     if state.scanning or state.fullScanning then return end
     if type(idList) ~= "table" or #idList == 0 then return end
+    local seen = {}
     state.queue = {}
     for _, id in ipairs(idList) do
         local n = tonumber(id)
-        if n and n > 0 then table.insert(state.queue, n) end
+        if n and n > 0 and not seen[n] then
+            seen[n] = true
+            table.insert(state.queue, n)
+        end
     end
     if #state.queue == 0 then return end
     state.scanning = true
     state.index = 1
     Scanner._sendNext()
+end
+
+-- Targeted 1-click Live Undercut Scan: refreshes current char's owned auctions & scans ONLY those item IDs
+function Scanner.ScanOwnedOrders()
+    if not state.ahOpen then
+        print("|cff38bdf8[Azeroth Meteorology]|r Open the Auction House first to check undercuts.")
+        return false
+    end
+    if state.scanning or state.fullScanning then
+        print("|cff38bdf8[Azeroth Meteorology]|r A scan is already running.")
+        return false
+    end
+    if AM.Ledger and AM.Ledger.QueryOwnedOrders then
+        AM.Ledger.QueryOwnedOrders()
+    end
+    local curChar = AM.Ledger and AM.Ledger.GetCharKey and AM.Ledger.GetCharKey() or nil
+    local list = (curChar and AM.region and AM.region.ownedOrders) and AM.region.ownedOrders[curChar] or nil
+    if type(list) ~= "table" or #list == 0 then
+        print("|cff38bdf8[Azeroth Meteorology]|r No active auctions found for " .. tostring(curChar or "this character") .. ". Click QUERY ORDERS first if you just posted.")
+        return false
+    end
+    local ids = {}
+    local seen = {}
+    for _, o in ipairs(list) do
+        local id = type(o) == "table" and tonumber(o.itemID) or nil
+        if id and id > 0 and not seen[id] then
+            seen[id] = true
+            table.insert(ids, id)
+        end
+    end
+    if #ids == 0 then return false end
+    setStatus(string.format("UNDERCUT CHECK (%d items)", #ids))
+    Scanner.ScanItemList(ids)
+    return true
 end
 
 -- Event driver

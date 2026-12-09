@@ -889,6 +889,14 @@ local function bpApplyNodeMap()
     if AM.NodeMap and AM.NodeMap.Refresh then AM.NodeMap.Refresh() end
 end
 
+local function bpApplyMiniHud()
+    if AM.Hud and AM.Hud.Refresh then
+        AM.Hud.Refresh()
+    elseif AM.settings and AM.settings.miniHud == true then
+        print("|cff38bdf8[Azeroth Meteorology]|r Compact Ticker HUD requires a full WoW client restart to load the new UI_Hud.lua module.")
+    end
+end
+
 local function bpApplyWatchlist()
     AM.Notify("WATCHLIST_CHANGED")
 end
@@ -924,6 +932,9 @@ local BREAKER_GROUPS = {
             { key = "showBagValues", name = "Bag Value Overlays", cmd = "/am bagvals", apply = bpApplyBagVals, minimal = false,
               desc = "Draws compact per-stack value text (e.g. 7.6g, 85s) on bag and bank item icons. Green = sell (above typical), Orange = flat, Red = hold (below typical).",
               off = "All slot value overlays are hidden immediately on bags and bank." },
+            { key = "miniHud", name = "Compact Ticker HUD", cmd = "/am hud", default = false, apply = bpApplyMiniHud, minimal = false,
+              desc = "Shows a compact, draggable EVE-style ticker bar on your screen with live Farm G/hr (or Active Flips P&L), Undercut alerts, and Deal Hits. Opt-in (OFF by default).",
+              off = "The Compact Ticker HUD is hidden and uses zero CPU." },
         },
     },
     {
@@ -1481,6 +1492,13 @@ AM.Subscribe(function(event)
         registerBlizzardOptions()
     elseif event == "POSITIONS_RESET" then
         ensureMinimapButton()
+        if ahDockBtn then
+            local ah = AuctionHouseFrame or AuctionFrame
+            if ah then
+                ahDockBtn:ClearAllPoints()
+                ahDockBtn:SetPoint("TOPRIGHT", ah, "TOPRIGHT", -32, -3)
+            end
+        end
         ensureAHDock()
         if mainFrame then applyWindowSizeMode(mainFrame, "STD", true) end
         if AM.Logistics and AM.Logistics.ApplyBreakers then AM.Logistics.ApplyBreakers() end

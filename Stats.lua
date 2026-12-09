@@ -19,11 +19,11 @@ function Stats.Quantile(sorted, q)
     return sorted[lo] + (sorted[hi] - sorted[lo]) * frac
 end
 
--- Filter snapshots to horizonDays (0 = all)
+-- Filter snapshots to horizonDays (0 = all); second return is true when window was empty and fell back to all-time
 function Stats.SliceHorizon(samples, horizonDays)
-    if not samples or #samples == 0 then return {} end
+    if not samples or #samples == 0 then return {}, false end
     if not horizonDays or horizonDays <= 0 then
-        return samples
+        return samples, false
     end
     local cutoff = time() - (horizonDays * 86400)
     local out = {}
@@ -32,11 +32,11 @@ function Stats.SliceHorizon(samples, horizonDays)
             table.insert(out, samples[i])
         end
     end
-    -- If horizon window is empty but older history exists, fall back to full history
+    -- If horizon window is empty but older history exists, fall back to full history and flag it honestly
     if #out == 0 then
-        return samples
+        return samples, true
     end
-    return out
+    return out, false
 end
 
 -- Analyze a commodity's historical snapshots and emit an honest Sell Barometer verdict
@@ -76,6 +76,7 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         worstTod = nil,
         worstTodDelta = nil,
         todQualified = 0,
+        horizonFallback = false,
         windowSamples = {},
     }
 
@@ -83,7 +84,8 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         return res
     end
 
-    local win = Stats.SliceHorizon(samples, horizonDays)
+    local win, fellBack = Stats.SliceHorizon(samples, horizonDays)
+    res.horizonFallback = fellBack and true or false
     res.windowSamples = win
     res.n = #win
 
@@ -184,7 +186,7 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         end
     end
 
-    -- Day-of-week & Time-of-day patterns across ALL history
+    -- Day-of-week & Time-of-day patterns across ALL history (median-based to resist single buyout spikes)
     local byWday = {}
     local byTod = {}
     local distinctDays = 0
@@ -194,19 +196,17 @@ function Stats.Analyze(samples, horizonDays, minSamples)
         if s.t and s.min and s.min > 0 then
             local wd = tonumber(date("%w", s.t)) + 1 -- 1=Sun..7=Sat
             if not byWday[wd] then
-                byWday[wd] = { sum = 0, n = 0 }
+                byWday[wd] = {}
                 distinctDays = distinctDays + 1
             end
-            byWday[wd].sum = byWday[wd].sum + s.min
-            byWday[wd].n = byWday[wd].n + 1
+            table.insert(byWday[wd], s.min)
 
             local hr = tonumber(date("%H", s.t)) or 0
             local tod = math.floor(hr / 6) + 1 -- 1=Night, 2=Morn, 3=Aftn, 4=Prime
             if not byTod[tod] then
-                byTod[tod] = { sum = 0, n = 0 }
+                byTod[tod] = {}
             end
-            byTod[tod].sum = byTod[tod].sum + s.min
-            byTod[tod].n = byTod[tod].n + 1
+            table.insert(byTod[tod], s.min)
 
             table.insert(allPrices, s.min)
         end
@@ -214,8 +214,8 @@ function Stats.Analyze(samples, horizonDays, minSamples)
     res.distinctDays = distinctDays
 
     local qualTods = 0
-    for _, info in pairs(byTod) do
-        if info.n >= 2 then qualTods = qualTods + 1 end
+    for _, arr in pairs(byTod) do
+        if #arr >= 2 then qualTods = qualTods + 1 end
     end
     res.todQualified = qualTods
 
@@ -226,9 +226,10 @@ function Stats.Analyze(samples, horizonDays, minSamples)
             if distinctDays >= 4 and #allPrices >= 8 then
                 local bestD, bestV = nil, -1e9
                 local worstD, worstV = nil, 1e9
-                for wd, info in pairs(byWday) do
-                    local avg = info.sum / info.n
-                    local delta = ((avg - overallMed) / overallMed) * 100
+                for wd, arr in pairs(byWday) do
+                    table.sort(arr)
+                    local medW = Stats.Quantile(arr, 0.50)
+                    local delta = ((medW - overallMed) / overallMed) * 100
                     if delta > bestV then bestV = delta; bestD = WEEKDAYS[wd] end
                     if delta < worstV then worstV = delta; worstD = WEEKDAYS[wd] end
                 end
@@ -240,10 +241,11 @@ function Stats.Analyze(samples, horizonDays, minSamples)
             if qualTods >= 2 then
                 local bestT, bestTV = nil, -1e9
                 local worstT, worstTV = nil, 1e9
-                for tod, info in pairs(byTod) do
-                    if info.n >= 2 then
-                        local avg = info.sum / info.n
-                        local delta = ((avg - overallMed) / overallMed) * 100
+                for tod, arr in pairs(byTod) do
+                    if #arr >= 2 then
+                        table.sort(arr)
+                        local medT = Stats.Quantile(arr, 0.50)
+                        local delta = ((medT - overallMed) / overallMed) * 100
                         if delta > bestTV then bestTV = delta; bestT = TOD_LABELS[tod] end
                         if delta < worstTV then worstTV = delta; worstT = TOD_LABELS[tod] end
                     end
@@ -297,6 +299,9 @@ function Stats.Analyze(samples, horizonDays, minSamples)
     elseif horizonDays and horizonDays > 0 then
         horizonLabel = horizonDays .. "d"
     end
+    if res.horizonFallback and horizonLabel ~= "all-time" then
+        horizonLabel = "all-time (0 in " .. horizonLabel .. ")"
+    end
     local sign = delta >= 0 and "+" or ""
 
     if (pct >= 75 or delta >= 12) and (not sr or sr < 1.6) then
@@ -348,6 +353,8 @@ local statsCacheEpoch = 0
 local medCache = {}
 local velCache = {}
 local deCache = {}
+local weatherCache = {}
+local sectorIndexCache = {}
 local NONE_SENTINEL = {}
 
 function Stats.InvalidateCaches()
@@ -355,10 +362,13 @@ function Stats.InvalidateCaches()
     medCache = {}
     velCache = {}
     deCache = {}
+    weatherCache = {}
+    sectorIndexCache = {}
 end
 
 AM.Subscribe(function(event)
-    if event == "DB_READY" or event == "FULL_SCAN_COMPLETE" or event == "HISTORY_UPDATED" or event == "SELL_REFRESH" then
+    if event == "DB_READY" or event == "FULL_SCAN_COMPLETE" or event == "HISTORY_UPDATED"
+        or event == "SELL_REFRESH" or event == "WATCHLIST_CHANGED" or event == "ASSETS_UPDATED" then
         Stats.InvalidateCaches()
     end
 end)
@@ -429,7 +439,7 @@ local function computeFront(rec, st)
     return pDelta, qDelta, tag
 end
 
--- Empirical Supply Burn Rate / Velocity (measures real buyer drawdown turnover across scans)
+-- Empirical Supply Burn Rate / Velocity (time-normalized buyer drawdown turnover across scans)
 function Stats.GetSupplyVelocity(itemID)
     if not AM.region or not itemID then return nil end
     local hit = velCache[itemID]
@@ -437,21 +447,35 @@ function Stats.GetSupplyVelocity(itemID)
         return (hit == NONE_SENTINEL) and nil or hit
     end
     local qs = {}
+    local ts = {}
     local st = AM.region.realmStats and AM.region.realmStats[itemID]
     if type(st) == "table" and type(st.q) == "table" and #st.q >= 4 then
+        local hasTs = (type(st.ts) == "table" and #st.ts == #st.q)
         for i = 1, #st.q do
             local qv = st.q[i]
-            if type(qv) == "number" and qv > 0 then table.insert(qs, qv) end
+            if type(qv) == "number" and qv > 0 then
+                table.insert(qs, qv)
+                if hasTs and type(st.ts[i]) == "number" and st.ts[i] > 0 then
+                    table.insert(ts, st.ts[i])
+                end
+            end
         end
     end
     if #qs < 4 then
         local hist = AM.region.history and AM.region.history[itemID]
         if type(hist) == "table" and #hist >= 4 then
             qs = {}
+            ts = {}
             local startIdx = math.max(1, #hist - 23)
             for i = startIdx, #hist do
                 local qv = hist[i] and hist[i].qty
-                if type(qv) == "number" and qv > 0 then table.insert(qs, qv) end
+                if type(qv) == "number" and qv > 0 then
+                    table.insert(qs, qv)
+                    local tv = hist[i] and hist[i].t
+                    if type(tv) == "number" and tv > 0 then
+                        table.insert(ts, tv)
+                    end
+                end
             end
         end
     end
@@ -483,15 +507,39 @@ function Stats.GetSupplyVelocity(itemID)
     local avgDropUnits = dropUnits / steps
     local dropFreqPct = (drops / steps) * 100
 
+    local spanHours = nil
+    local unitsPerHr = nil
+    local burnPct24h = nil
+    if #ts == #qs and ts[#ts] > ts[1] then
+        local spanSec = ts[#ts] - ts[1]
+        if spanSec >= 1800 then
+            spanHours = spanSec / 3600.0
+            unitsPerHr = dropUnits / spanHours
+            burnPct24h = ((unitsPerHr * 24.0) / medQ) * 100.0
+        end
+    end
+
     local tier = "SLOW"
-    if avgDropUnits >= 1 and (burnPct >= 11 or (avgDropUnits >= 150 and burnPct >= 5)) then
-        tier = "FAST"
-    elseif avgDropUnits >= 1 and burnPct >= 4.5 then
-        tier = "MED"
+    if burnPct24h ~= nil then
+        local unitsPerDay = unitsPerHr * 24.0
+        if unitsPerDay >= 5 and (burnPct24h >= 35 or (unitsPerDay >= 300 and burnPct24h >= 15)) then
+            tier = "FAST"
+        elseif unitsPerDay >= 3 and burnPct24h >= 12 then
+            tier = "MED"
+        end
+    else
+        if avgDropUnits >= 1 and (burnPct >= 11 or (avgDropUnits >= 150 and burnPct >= 5)) then
+            tier = "FAST"
+        elseif avgDropUnits >= 1 and burnPct >= 4.5 then
+            tier = "MED"
+        end
     end
     local res = {
         tier = tier,
         burnPct = burnPct,
+        burnPct24h = burnPct24h,
+        unitsPerHr = unitsPerHr,
+        spanHours = spanHours,
         avgDropUnits = avgDropUnits,
         dropFreqPct = dropFreqPct,
         medQty = medQ,
@@ -617,10 +665,11 @@ function Stats.EvaluateSell(item, analysis, skipBait, minFloorPct)
     }
 end
 
--- Aggregate account-wide Ledger transactions for KPI cards & EVE cashflow chart
-function Stats.AnalyzeLedger(txs, horizonDays, charFilter)
+-- Aggregate account-wide Ledger transactions (+ optional lost AH deposits) for KPI cards & EVE cashflow chart
+function Stats.AnalyzeLedger(txs, horizonDays, charFilter, lostDeposits)
     local cutoff = (horizonDays and horizonDays > 0) and (time() - horizonDays * 86400) or 0
     local grossSales, totalSpent, totalCut, netProfit = 0, 0, 0, 0
+    local totalDepositsLost, boomerangCount, expiredCount, cancelledCount = 0, 0, 0, 0
     local saleCount, buyCount = 0, 0
     local filtered = {}
     local byDay = {}
@@ -658,6 +707,35 @@ function Stats.AnalyzeLedger(txs, horizonDays, charFilter)
         end
     end
 
+    if type(lostDeposits) == "table" then
+        for i = 1, #lostDeposits do
+            local ev = lostDeposits[i]
+            if type(ev) == "table" and (ev.t or 0) >= cutoff then
+                if (not charFilter) or charFilter == "ALL" or ev.char == charFilter then
+                    boomerangCount = boomerangCount + 1
+                    if ev.kind == "CANCELLED" then
+                        cancelledCount = cancelledCount + 1
+                    else
+                        expiredCount = expiredCount + 1
+                    end
+                    local dep = tonumber(ev.deposit) or 0
+                    if dep > 0 then
+                        totalDepositsLost = totalDepositsLost + dep
+                        netProfit = netProfit - dep
+                        local dayKey = math.floor((ev.t or 0) / 86400) * 86400
+                        local b = byDay[dayKey]
+                        if not b then
+                            b = { t = dayKey, inflow = 0, outflow = 0, net = 0 }
+                            byDay[dayKey] = b
+                        end
+                        b.outflow = b.outflow + dep
+                        b.net = b.net - dep
+                    end
+                end
+            end
+        end
+    end
+
     local buckets = {}
     for _, b in pairs(byDay) do table.insert(buckets, b) end
     table.sort(buckets, function(a, b) return a.t < b.t end)
@@ -671,6 +749,10 @@ function Stats.AnalyzeLedger(txs, horizonDays, charFilter)
         grossSales = grossSales,
         totalSpent = totalSpent,
         totalCut = totalCut,
+        totalDepositsLost = totalDepositsLost,
+        boomerangCount = boomerangCount,
+        expiredCount = expiredCount,
+        cancelledCount = cancelledCount,
         netProfit = netProfit,
         saleCount = saleCount,
         buyCount = buyCount,
@@ -843,14 +925,17 @@ end
 
 -- Cross-check held cross-character inventory (bags + bank), target-price alerts, and watchlist against live AH spikes/dips
 function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
-    local sellAlerts = {}
-    local buyAlerts = {}
-    local dealAlerts = {}
     sellThresholdPct = sellThresholdPct or 15
     buyThresholdPct = buyThresholdPct or -15
     if not AM.region then
-        return { sellAlerts = sellAlerts, buyAlerts = buyAlerts, dealAlerts = dealAlerts, sellThreshold = sellThresholdPct, buyThreshold = buyThresholdPct }
+        return { sellAlerts = {}, buyAlerts = {}, dealAlerts = {}, sellThreshold = sellThresholdPct, buyThreshold = buyThresholdPct }
     end
+    local wKey = tostring(sellThresholdPct) .. ":" .. tostring(buyThresholdPct)
+    local cachedW = weatherCache[wKey]
+    if cachedW then return cachedW end
+    local sellAlerts = {}
+    local buyAlerts = {}
+    local dealAlerts = {}
 
     local ignored = (AM.settings and AM.settings.ignoredSell) or {}
     local isUtil = AM.Logistics and AM.Logistics.IsProtectedUtilityItem
@@ -956,13 +1041,15 @@ function Stats.GetActionableWeather(sellThresholdPct, buyThresholdPct)
         return a.min < b.min
     end)
 
-    return {
+    local wRes = {
         sellAlerts = sellAlerts,
         buyAlerts = buyAlerts,
         dealAlerts = dealAlerts,
         sellThreshold = sellThresholdPct,
         buyThreshold = buyThresholdPct,
     }
+    weatherCache[wKey] = wRes
+    return wRes
 end
 
 -- Gathering commodities (Trade Goods classID=7): Cloth(5), Leather/Skins(6), Metal/Ore/Stone(7), Herb(9)
@@ -1779,3 +1866,462 @@ function Stats.GetDisenchantSourcesForMat(matID)
     return out, matAhPrice
 end
 
+-- =========================================================================
+-- 3.0-C QUANT ENGINE: 2D TIDES HEATMAP (Weekday x Time-of-Day Medians)
+-- =========================================================================
+local TOD_HOURS = { "00-06", "06-12", "12-18", "18-24" }
+
+function Stats.BuildTidesHeatmap(samples, isIndex)
+    local res = {
+        weekdays = WEEKDAYS,
+        tods = TOD_LABELS,
+        todHours = TOD_HOURS,
+        isIndex = isIndex and true or false,
+        overallMed = nil,
+        totalSamples = 0,
+        filledCells = 0,
+        cells = {},
+        bestBuy = nil,
+        bestSell = nil,
+    }
+    for wd = 1, 7 do
+        res.cells[wd] = {}
+        for tod = 1, 4 do
+            res.cells[wd][tod] = {
+                wd = wd,
+                tod = tod,
+                wdLabel = WEEKDAYS[wd],
+                todLabel = TOD_LABELS[tod],
+                hours = TOD_HOURS[tod],
+                n = 0,
+                median = nil,
+                deltaPct = nil,
+            }
+        end
+    end
+    if type(samples) ~= "table" or #samples == 0 then return res end
+
+    local buckets = {}
+    local allPrices = {}
+    for i = 1, #samples do
+        local s = samples[i]
+        if s and type(s.t) == "number" and type(s.min) == "number" and s.min > 0 then
+            local wd = (tonumber(date("%w", s.t)) or 0) + 1
+            local hr = tonumber(date("%H", s.t)) or 0
+            local tod = math.floor(hr / 6) + 1
+            if wd >= 1 and wd <= 7 and tod >= 1 and tod <= 4 then
+                local bk = wd * 10 + tod
+                local arr = buckets[bk]
+                if not arr then
+                    arr = {}
+                    buckets[bk] = arr
+                end
+                table.insert(arr, s.min)
+                table.insert(allPrices, s.min)
+            end
+        end
+    end
+    res.totalSamples = #allPrices
+    if #allPrices == 0 then return res end
+
+    table.sort(allPrices)
+    local overallMed = Stats.Quantile(allPrices, 0.50)
+    res.overallMed = overallMed
+    if not overallMed or overallMed <= 0 then return res end
+
+    local multiCount = 0
+    for wd = 1, 7 do
+        for tod = 1, 4 do
+            local arr = buckets[wd * 10 + tod]
+            if arr and #arr > 0 then
+                table.sort(arr)
+                local med = Stats.Quantile(arr, 0.50)
+                local delta = ((med - overallMed) / overallMed) * 100
+                local c = res.cells[wd][tod]
+                c.n = #arr
+                c.median = med
+                c.deltaPct = delta
+                res.filledCells = res.filledCells + 1
+                if #arr >= 2 then multiCount = multiCount + 1 end
+            end
+        end
+    end
+
+    -- Prefer cells with >= 2 scans when at least 2 multi-sample cells exist, else use any filled cell
+    local minN = (multiCount >= 2) and 2 or 1
+    local bestBuy, bestSell = nil, nil
+    for wd = 1, 7 do
+        for tod = 1, 4 do
+            local c = res.cells[wd][tod]
+            if c.n >= minN and c.deltaPct ~= nil then
+                if (not bestBuy) or (c.deltaPct < bestBuy.deltaPct) then bestBuy = c end
+                if (not bestSell) or (c.deltaPct > bestSell.deltaPct) then bestSell = c end
+            end
+        end
+    end
+    res.bestBuy = bestBuy
+    res.bestSell = bestSell
+    return res
+end
+
+-- =========================================================================
+-- 3.0-C QUANT ENGINE: ORDER BOOK DEPTH & "BUYOUT TO WALL" CALCULATOR
+-- =========================================================================
+function Stats.GetDepthProfile(itemID)
+    if not AM.region or type(itemID) ~= "number" or itemID <= 0 then return nil end
+    local rec = AM.region.realmLatest and AM.region.realmLatest[itemID]
+    if type(rec) ~= "table" or not rec.min or rec.min <= 0 then return nil end
+
+    local rawLadder = rec.ladder
+    local isFallback = false
+    local srcTiers = {}
+    if type(rawLadder) == "table" and #rawLadder > 0 then
+        for i = 1, #rawLadder do
+            local t = rawLadder[i]
+            if type(t) == "table" and (t.p or 0) > 0 and (t.q or 0) > 0 then
+                table.insert(srcTiers, { p = t.p, q = t.q })
+            end
+        end
+    end
+    if #srcTiers == 0 then
+        isFallback = true
+        local totalQ = math.max(1, rec.qty or 1)
+        local topQ = math.min(totalQ, math.max(1, rec.topPriceQty or totalQ))
+        table.insert(srcTiers, { p = rec.min, q = topQ })
+        if rec.secondMin and rec.secondMin > rec.min and totalQ > topQ then
+            table.insert(srcTiers, { p = rec.secondMin, q = totalQ - topQ })
+        end
+    end
+
+    local totalBookQty = math.max(rec.qty or 0, 1)
+    local cumQty = 0
+    local cumCost = 0
+    local maxTierQty = 1
+    local tiers = {}
+    for i = 1, #srcTiers do
+        local p = srcTiers[i].p
+        local q = srcTiers[i].q
+        cumQty = cumQty + q
+        cumCost = cumCost + (p * q)
+        if q > maxTierQty then maxTierQty = q end
+        local avgBuy = math.floor((cumCost / cumQty) + 0.5)
+        local breakeven = math.ceil(avgBuy / 0.95)
+        tiers[i] = {
+            idx = i,
+            price = p,
+            qty = q,
+            cumQty = cumQty,
+            cumCost = cumCost,
+            avgBuy = avgBuy,
+            breakeven = breakeven,
+            pctOfBook = (cumQty / math.max(totalBookQty, cumQty)) * 100,
+            isWall = false,
+        }
+    end
+
+    -- Identify the primary supply wall (largest tier after tier 1 if 2+ tiers exist)
+    local wallIdx = 1
+    local wallQty = 0
+    local startWall = (#tiers >= 2) and 2 or 1
+    for i = startWall, #tiers do
+        if tiers[i].qty > wallQty then
+            wallQty = tiers[i].qty
+            wallIdx = i
+        end
+    end
+    if tiers[wallIdx] then tiers[wallIdx].isWall = true end
+
+    -- Compute buyout-and-relist economics if you scoop tiers 1..i and relist 1c under tier i+1
+    -- Recommend the best realistic scoop (<= 50% of live book & >= 5% net ROI) so we don't suggest buying out the wall itself
+    local bestScoopIdx = nil
+    local bestProfit = 0
+    for i = 1, #tiers do
+        local t = tiers[i]
+        local nxt = tiers[i + 1]
+        if nxt and nxt.price > t.price then
+            t.nextPrice = nxt.price
+            t.relistPrice = math.max(1, nxt.price - 1)
+            local netPerUnit = math.floor(t.relistPrice * 0.95)
+            t.estNetProfit = (netPerUnit * t.cumQty) - t.cumCost
+            t.estRoiPct = (t.cumCost > 0) and ((t.estNetProfit / t.cumCost) * 100) or 0
+            if t.estNetProfit > bestProfit and (t.pctOfBook or 0) <= 50 and (t.estRoiPct or 0) >= 5 then
+                bestProfit = t.estNetProfit
+                bestScoopIdx = i
+            end
+        end
+    end
+
+    local defaultFocus = bestScoopIdx or ((wallIdx > 1) and (wallIdx - 1) or 1)
+    local nowTs = time()
+    return {
+        itemID = itemID,
+        tiers = tiers,
+        totalQty = math.max(totalBookQty, cumQty),
+        ladderQty = cumQty,
+        totalListings = rec.listings or #tiers,
+        maxTierQty = maxTierQty,
+        wallIdx = wallIdx,
+        bestScoopIdx = bestScoopIdx,
+        defaultFocus = defaultFocus,
+        isFallback = isFallback,
+        scanAge = math.max(0, nowTs - (rec.t or nowTs)),
+        scanT = rec.t or nowTs,
+    }
+end
+
+-- =========================================================================
+-- 3.0-C QUANT ENGINE: SECTOR INDICES & MACRO AH VOLUME
+-- =========================================================================
+Stats.SECTOR_DEFS = {
+    { key = "ALL",     label = "BASKET",  title = "Gathering Basket Index (Base 100)",   desc = "Your watchlisted items + total realm AH listing volume" },
+    { key = "ORE",     label = "ORE",     title = "Ore & Metal Index (Base 100)",        desc = "All scanned Ore, Bars & Stone across the realm AH",    subClass = 7 },
+    { key = "HERB",    label = "HERBS",   title = "Herbs Index (Base 100)",              desc = "All scanned Herbs across the realm AH",                subClass = 9 },
+    { key = "CLOTH",   label = "CLOTH",   title = "Cloth Index (Base 100)",              desc = "All scanned Cloth across the realm AH",                subClass = 5 },
+    { key = "LEATHER", label = "LEATHER", title = "Leather & Skins Index (Base 100)",    desc = "All scanned Leather & Hides across the realm AH",      subClass = 6 },
+    { key = "STASH",   label = "STASH",   title = "My Stash Index (Base 100)",           desc = "Value-weighted price index of items you own across alts" },
+}
+
+function Stats.GetSectorDef(sectorKey)
+    for _, def in ipairs(Stats.SECTOR_DEFS) do
+        if def.key == sectorKey then return def end
+    end
+    return Stats.SECTOR_DEFS[1]
+end
+
+local function attachMacroPulseVolume(series)
+    if type(series) ~= "table" or #series == 0 then return series end
+    local pulses = AM.region and AM.region.macroPulses
+    if type(pulses) ~= "table" or #pulses == 0 then return series end
+    local out = {}
+    local pIdx = 1
+    local nP = #pulses
+    for i = 1, #series do
+        local pt = series[i]
+        while pIdx < nP and (pulses[pIdx + 1].t or 0) <= (pt.t or 0) do
+            pIdx = pIdx + 1
+        end
+        local bestP = pulses[pIdx]
+        if pIdx < nP then
+            local d1 = math.abs((pulses[pIdx].t or 0) - (pt.t or 0))
+            local d2 = math.abs((pulses[pIdx + 1].t or 0) - (pt.t or 0))
+            if d2 < d1 then bestP = pulses[pIdx + 1] end
+        end
+        local auc = (bestP and math.abs((bestP.t or 0) - (pt.t or 0)) <= 7200 and bestP.auctions) or nil
+        out[i] = {
+            t = pt.t,
+            min = pt.min,
+            med = pt.med,
+            qty = auc or pt.qty or 0,
+            constituents = pt.qty or 0,
+            auctions = auc,
+        }
+    end
+    return out
+end
+
+function Stats.BuildSectorIndexHistory(sectorKey)
+    sectorKey = sectorKey or "ALL"
+    if not AM.region then return {} end
+    local hit = sectorIndexCache[sectorKey]
+    if hit then return hit end
+
+    if sectorKey == "ALL" then
+        local baseSeries = (AM.Core and AM.Core.BuildMacroIndexHistory) and AM.Core.BuildMacroIndexHistory() or {}
+        local res = attachMacroPulseVolume(baseSeries)
+        sectorIndexCache[sectorKey] = res
+        return res
+    end
+
+    local def = Stats.GetSectorDef(sectorKey)
+    local isStash = (sectorKey == "STASH")
+    local targetSub = def and def.subClass or nil
+
+    -- Collect owned quantities for STASH weighting
+    local ownedQty = nil
+    if isStash then
+        ownedQty = {}
+        local ignored = (AM.settings and AM.settings.ignoredSell) or {}
+        if type(AM.region.assets) == "table" then
+            for _, data in pairs(AM.region.assets) do
+                if type(data) == "table" then
+                    if type(data.bags) == "table" then
+                        for id, q in pairs(data.bags) do
+                            if type(id) == "number" and (q or 0) > 0 and not ignored[id] then
+                                ownedQty[id] = (ownedQty[id] or 0) + q
+                            end
+                        end
+                    end
+                    if type(data.bank) == "table" then
+                        for id, q in pairs(data.bank) do
+                            if type(id) == "number" and (q or 0) > 0 and not ignored[id] then
+                                ownedQty[id] = (ownedQty[id] or 0) + q
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Gather eligible item IDs from history + realmStats
+    local candidates = {}
+    local function considerID(id)
+        if type(id) ~= "number" or id <= 0 or candidates[id] ~= nil then return end
+        if isStash then
+            if ownedQty[id] and ownedQty[id] > 0 then
+                candidates[id] = ownedQty[id]
+            else
+                candidates[id] = false
+            end
+        elseif targetSub then
+            local cl, sc = getItemClassSub(id)
+            candidates[id] = (cl == 7 and sc == targetSub) and 1 or false
+        else
+            candidates[id] = false
+        end
+    end
+    if type(AM.region.history) == "table" then
+        for id in pairs(AM.region.history) do considerID(id) end
+    end
+    if type(AM.region.realmStats) == "table" then
+        for id in pairs(AM.region.realmStats) do considerID(id) end
+    end
+
+    local pulses = (type(AM.region.macroPulses) == "table") and AM.region.macroPulses or {}
+    local winSec = AM.COALESCE_WINDOW or 900
+    local buckets = {}
+    local basePrice = {}
+    local itemWeights = {}
+    local itemIDs = {}
+
+    for id, weight in pairs(candidates) do
+        if weight and weight > 0 then
+            -- Prefer watchlist history if >= 2 points, else fall back to realmStats
+            local pts = {}
+            local h = AM.region.history and AM.region.history[id]
+            if type(h) == "table" and #h >= 2 then
+                for i = 1, #h do
+                    local s = h[i]
+                    if s and s.t and s.min and s.min > 0 then
+                        table.insert(pts, { t = s.t, p = s.min, q = s.qty or 0 })
+                    end
+                end
+            else
+                local st = AM.region.realmStats and AM.region.realmStats[id]
+                local cached = AM.region.realmLatest and AM.region.realmLatest[id]
+                if type(st) == "table" and type(st.p) == "table" and #st.p >= 2 then
+                    local nP = #st.p
+                    local qArr = (type(st.q) == "table") and st.q or nil
+                    for i = 1, nP do
+                        local p = st.p[i]
+                        if type(p) == "number" and p > 0 then
+                            local t = AM.Core.GetRealmSampleTime(st, cached, pulses, i, nP)
+                            if not AM.Core.IsExcludedHistoryPoint(id, t, p) then
+                                local q = (qArr and type(qArr[i]) == "number" and qArr[i] > 0) and qArr[i] or ((cached and cached.qty) or 0)
+                                table.insert(pts, { t = t, p = p, q = q })
+                            end
+                        end
+                    end
+                end
+            end
+
+            if #pts >= 2 then
+                -- Baseline = median of first 3 samples when >= 3 points exist (guards bait outliers), else first sample
+                local bp = pts[1].p
+                if #pts >= 3 then
+                    local initVals = { pts[1].p, pts[2].p, pts[3].p }
+                    table.sort(initVals)
+                    bp = initVals[2]
+                end
+                if bp and bp > 0 then
+                    basePrice[id] = bp
+                    itemWeights[id] = isStash and (weight * bp) or 1
+                    table.insert(itemIDs, id)
+                    for i = 1, #pts do
+                        local pt = pts[i]
+                        local b = math.floor(pt.t / winSec) * winSec
+                        local bk = buckets[b]
+                        if not bk then
+                            bk = { t = pt.t, vals = {}, qtys = {} }
+                            buckets[b] = bk
+                        end
+                        if pt.t > bk.t then bk.t = pt.t end
+                        bk.vals[id] = pt.p
+                        bk.qtys[id] = pt.q
+                    end
+                end
+            end
+        end
+    end
+
+    local keys = {}
+    for b in pairs(buckets) do table.insert(keys, b) end
+    table.sort(keys)
+
+    local lastKnown = {}
+    local lastQty = {}
+    local out = {}
+    for _, b in ipairs(keys) do
+        local bk = buckets[b]
+        for id, v in pairs(bk.vals) do lastKnown[id] = v end
+        for id, q in pairs(bk.qtys) do lastQty[id] = q end
+
+        local totalSupply = 0
+        local count = 0
+        local idxVal = nil
+
+        if isStash then
+            local wSum, valSum = 0, 0
+            for _, id in ipairs(itemIDs) do
+                if lastKnown[id] and basePrice[id] and basePrice[id] > 0 then
+                    local raw = (lastKnown[id] / basePrice[id]) * 100.0
+                    if raw > 250.0 then raw = 250.0 elseif raw < 35.0 then raw = 35.0 end
+                    local w = itemWeights[id] or 1
+                    valSum = valSum + (raw * w)
+                    wSum = wSum + w
+                    totalSupply = totalSupply + (lastQty[id] or 0)
+                    count = count + 1
+                end
+            end
+            if wSum > 0 then idxVal = valSum / wSum end
+        else
+            local idxList = {}
+            for _, id in ipairs(itemIDs) do
+                if lastKnown[id] and basePrice[id] and basePrice[id] > 0 then
+                    local raw = (lastKnown[id] / basePrice[id]) * 100.0
+                    if raw > 250.0 then raw = 250.0 elseif raw < 35.0 then raw = 35.0 end
+                    table.insert(idxList, raw)
+                    totalSupply = totalSupply + (lastQty[id] or 0)
+                    count = count + 1
+                end
+            end
+            local n = #idxList
+            if n > 0 then
+                table.sort(idxList)
+                local trim = (n >= 5) and math.max(1, math.floor(n * 0.12)) or 0
+                local lo = 1 + trim
+                local hi = n - trim
+                if hi < lo then lo, hi = 1, n end
+                local sumIdx, used = 0, 0
+                for i = lo, hi do
+                    sumIdx = sumIdx + idxList[i]
+                    used = used + 1
+                end
+                idxVal = sumIdx / used
+            end
+        end
+
+        if idxVal then
+            table.insert(out, {
+                t = bk.t,
+                min = idxVal,
+                med = idxVal,
+                qty = totalSupply,
+                constituents = count,
+            })
+        end
+    end
+
+    sectorIndexCache[sectorKey] = out
+    return out
+end

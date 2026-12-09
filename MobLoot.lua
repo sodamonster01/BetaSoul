@@ -591,42 +591,55 @@ function MobLoot.EvaluateMob(npcID)
     }
 end
 
+local calRankCache = nil
+
+function MobLoot.InvalidateRankCache()
+    calRankCache = nil
+end
+
 function MobLoot.GetCalibratedRank(npcID)
     if not AM.region or type(AM.region.mobLoot) ~= "table" or not npcID then return nil, 0, nil end
     local rec = AM.region.mobLoot[npcID]
     if not rec or (rec.kills or 0) < CALIBRATION_KILLS then return nil, 0, nil end
 
-    local cal = {}
-    for id, r in pairs(AM.region.mobLoot) do
-        if type(r) == "table" and (r.kills or 0) >= CALIBRATION_KILLS then
-            local ev = MobLoot.EvaluateMob(id)
-            if ev then
-                table.insert(cal, { id = id, ev = ev.evPerKill or 0, kills = ev.kills or 0 })
+    if not calRankCache then
+        local cal = {}
+        for id, r in pairs(AM.region.mobLoot) do
+            if type(r) == "table" and (r.kills or 0) >= CALIBRATION_KILLS then
+                local ev = MobLoot.EvaluateMob(id)
+                if ev then
+                    table.insert(cal, { id = id, ev = ev.evPerKill or 0, kills = ev.kills or 0 })
+                end
             end
         end
-    end
-    local total = #cal
-    if total < 3 then return nil, total, nil end
-
-    table.sort(cal, function(a, b)
-        if a.ev ~= b.ev then return a.ev > b.ev end
-        return a.kills > b.kills
-    end)
-
-    for rank, entry in ipairs(cal) do
-        if entry.id == npcID then
-            local tier = "RANKED"
-            if rank == 1 then
-                tier = "MOST_WANTED"
-            elseif (rank / total) <= 0.25 then
-                tier = "HIGH_BOUNTY"
-            elseif (rank / total) > 0.75 then
-                tier = "LOW_BOUNTY"
+        local total = #cal
+        local byId = {}
+        if total >= 3 then
+            table.sort(cal, function(a, b)
+                if a.ev ~= b.ev then return a.ev > b.ev end
+                return a.kills > b.kills
+            end)
+            for rank, entry in ipairs(cal) do
+                local tier = "RANKED"
+                if rank == 1 then
+                    tier = "MOST_WANTED"
+                elseif (rank / total) <= 0.25 then
+                    tier = "HIGH_BOUNTY"
+                elseif (rank / total) > 0.75 then
+                    tier = "LOW_BOUNTY"
+                end
+                byId[entry.id] = { rank = rank, tier = tier }
             end
-            return rank, total, tier
         end
+        calRankCache = { total = total, byId = byId }
     end
-    return nil, total, nil
+
+    if calRankCache.total < 3 then return nil, calRankCache.total, nil end
+    local hit = calRankCache.byId[npcID]
+    if hit then
+        return hit.rank, calRankCache.total, hit.tier
+    end
+    return nil, calRankCache.total, nil
 end
 
 function MobLoot.GetRankedMobs(minKills)
@@ -866,20 +879,6 @@ function MobLoot.GetTopFarmHotspots(limit, perZone)
     return out
 end
 
--- Read-only cross-addon bridge (functions only; consumers must pcall and treat as optional)
-do
-    local bridgeFns = {
-        GetTopFarmHotspots = function(limit, perZone) return MobLoot.GetTopFarmHotspots(limit, perZone) end,
-        GetZoneHeatMap = function(mapID) return MobLoot.GetZoneHeatMap(mapID) end,
-        FormatMoney = function(copper, compact) return AM.Core.FormatGold(copper, compact) end,
-    }
-    _G.AzerothMeteorologyBridge = setmetatable({}, {
-        __index = bridgeFns,
-        __newindex = function() end,
-        __metatable = false,
-    })
-end
-
 -- =========================================================================
 -- FARM SESSION GOLD/HOUR TRACKER
 -- =========================================================================
@@ -1076,7 +1075,11 @@ function MobLoot.DeleteFarmSession(idx)
 end
 
 -- One-time fix for pre-v1.3.4 nodeLoot rows doubled by LOOT_READY + LOOT_OPENED firing on the same tap
+-- + invalidate cached calibrated mob rankings whenever mob loot or AH prices update
 AM.Subscribe(function(event)
+    if event == "MOB_LOOT_UPDATED" or event == "FULL_SCAN_COMPLETE" or event == "HISTORY_UPDATED" or event == "DB_READY" then
+        calRankCache = nil
+    end
     if event == "DB_READY" and AM.region and type(AM.region.nodeLoot) == "table" and not AM.region.nodeLootFixedV134 then
         AM.region.nodeLootFixedV134 = true
         for _, rec in pairs(AM.region.nodeLoot) do

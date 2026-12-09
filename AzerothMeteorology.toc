@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Azeroth Meteorology
-## Notes: EVE-style local macro-economy observatory, All-Professions Craft Profit + Top Crafts drawer, Owned-Across-Alts tracking, Stash Cash-Out signals, Mob & Node EV, World Map Nodes, DE Snipe, Farm G/hr, Gear Finder, Tooltips, Sell terminal, Logistics, Analytics, Ledger & Orders for WoW: Forever.
+## Notes: EVE-style local macro-economy observatory, Active Flips book, Undercut War Room, Tides 7x4 Heatmap, Order Book Depth & Wall Buyout calculator, Sector Indices, Boomerangs & Deposits Lost, Account Craft & Essence Arbitrage, Multi-Alt Mail Routing, Optimal Farm Loops, Compact Ticker HUD, DE Snipe, Gear Finder & Ledger for WoW: Forever.
 ## Author: Vaehl & Vane (Gemini)
-## Version: 2.10.3
+## Version: 3.0.0
 ## SavedVariables: AzerothMeteorologyDB
 ## X-Curse-Project-ID: 1845230
 
@@ -10,6 +10,7 @@ Core.lua
 Stats.lua
 MobLoot.lua
 NodeMap.lua
+RouteOptimizer.lua
 CraftProfit.lua
 Tooltips.lua
 Gear.lua
@@ -17,9 +18,11 @@ SuffixProbe.lua
 Scanner.lua
 Ledger.lua
 Logistics.lua
+Bridge.lua
 Chart.lua
 UI.lua
 UI_Market.lua
 UI_Trade.lua
 UI_Empire.lua
 UI_Gear.lua
+UI_Hud.lua

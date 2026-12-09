@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "2.10.3"
+AM.VERSION = "3.0.0"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -704,8 +704,10 @@ function Core.ResetPositions()
     AM.settings.minimapAngle = 115
     AM.settings.dropBtnPos = nil
     AM.settings.ahDockPos = nil
+    AM.settings.dockPos = nil
+    AM.settings.hudPos = nil
     AM.Notify("POSITIONS_RESET")
-    print("|cff38bdf8[Azeroth Meteorology]|r Window, Minimap icon, AH dock & Drop button positions reset.")
+    print("|cff38bdf8[Azeroth Meteorology]|r Window, Minimap icon, AH dock, Compact Ticker HUD & Drop button positions reset.")
 end
 
 function Core.AddWatchItem(itemID)
@@ -916,7 +918,7 @@ function Core.GetBagCommodities()
 end
 
 -- Record a commodity snapshot with 15-minute coalescing and rolling cap
-function Core.RecordSnapshot(itemID, snap)
+function Core.RecordSnapshot(itemID, snap, silent)
     if not AM.region then return end
     local hist = AM.region.history[itemID]
     if not hist then
@@ -945,12 +947,216 @@ function Core.RecordSnapshot(itemID, snap)
             table.remove(hist, 1)
         end
     end
-    AM.Notify("HISTORY_UPDATED", itemID)
+    if not silent then
+        AM.Notify("HISTORY_UPDATED", itemID)
+    end
 end
+
+-- =========================================================================
+-- STORAGE COMPACTION & MULTI-RESOLUTION HISTORY ROLLUP (3.0 Hygiene Engine)
+-- Keeps full 15-min history for 30 days, rolls older watched points into
+-- 1 daily median point, and evicts stale/orphaned non-watched cache entries.
+-- =========================================================================
+function Core.CompactStorage(opts)
+    if not AM.db or not AM.region then return nil end
+    opts = opts or {}
+    local now = opts.now or time()
+    local detailCutoff = now - ((opts.detailDays or 30) * 86400)
+    local staleCutoff  = now - ((opts.staleDays or 45) * 86400)
+    local cacheCutoff  = now - ((opts.cacheDays or 60) * 86400)
+
+    local report = {
+        historyRolled = 0,
+        orphanHistRemoved = 0,
+        realmEvicted = 0,
+        cachePruned = 0,
+    }
+
+    -- Build protected ID set (all watchlists + owned bags/bank/AH + open purchaseBasis)
+    local protected = {}
+    local function markTableKeys(tbl)
+        if type(tbl) ~= "table" then return end
+        for k in pairs(tbl) do
+            if type(k) == "number" then protected[k] = true end
+        end
+    end
+    markTableKeys(AM.region.watchlist)
+    if type(AM.region.charWatchlists) == "table" then
+        for _, cwl in pairs(AM.region.charWatchlists) do markTableKeys(cwl) end
+    end
+    if type(AM.region.assets) == "table" then
+        for _, data in pairs(AM.region.assets) do
+            if type(data) == "table" then
+                markTableKeys(data.bags)
+                markTableKeys(data.bank)
+                markTableKeys(data.mail)
+            end
+        end
+    end
+    if type(AM.region.ownedOrders) == "table" then
+        for _, list in pairs(AM.region.ownedOrders) do
+            if type(list) == "table" then
+                for _, o in ipairs(list) do
+                    if type(o) == "table" and type(o.itemID) == "number" then protected[o.itemID] = true end
+                end
+            end
+        end
+    end
+    if type(AM.region.purchaseBasis) == "table" then
+        for k, rec in pairs(AM.region.purchaseBasis) do
+            if type(k) == "number" and type(rec) == "table" and (rec.openQty or 0) > 0 then
+                protected[k] = true
+            end
+        end
+    end
+
+    -- 1) Multi-resolution history rollup + orphan history pruning
+    if type(AM.region.history) == "table" then
+        for itemID, hist in pairs(AM.region.history) do
+            if type(hist) == "table" then
+                local newestT = (#hist > 0 and hist[#hist] and hist[#hist].t) or 0
+                if (not protected[itemID]) and newestT < staleCutoff then
+                    AM.region.history[itemID] = nil
+                    report.orphanHistRemoved = report.orphanHistRemoved + 1
+                elseif #hist > 10 then
+                    local dayBuckets = {}
+                    local dayOrder = {}
+                    local recent = {}
+                    local oldCount = 0
+                    for i = 1, #hist do
+                        local pt = hist[i]
+                        if type(pt) == "table" and (pt.t or 0) > 0 then
+                            if pt.t < detailCutoff then
+                                oldCount = oldCount + 1
+                                local dk = date("%Y-%m-%d", pt.t)
+                                local b = dayBuckets[dk]
+                                if not b then
+                                    b = { mins = {}, meds = {}, qtys = {}, lists = {}, lastT = pt.t }
+                                    dayBuckets[dk] = b
+                                    table.insert(dayOrder, dk)
+                                end
+                                if pt.t > b.lastT then b.lastT = pt.t end
+                                if pt.min and pt.min > 0 then table.insert(b.mins, pt.min) end
+                                if pt.med and pt.med > 0 then table.insert(b.meds, pt.med) end
+                                if pt.qty and pt.qty > 0 then table.insert(b.qtys, pt.qty) end
+                                if pt.listings and pt.listings > 0 then table.insert(b.lists, pt.listings) end
+                            else
+                                table.insert(recent, pt)
+                            end
+                        end
+                    end
+                    if oldCount > #dayOrder then
+                        local function medOf(arr)
+                            if #arr == 0 then return nil end
+                            table.sort(arr)
+                            return arr[math.floor((#arr + 1) / 2)]
+                        end
+                        local merged = {}
+                        for _, dk in ipairs(dayOrder) do
+                            local b = dayBuckets[dk]
+                            local mMin = medOf(b.mins)
+                            if mMin then
+                                table.insert(merged, {
+                                    t = b.lastT,
+                                    min = mMin,
+                                    med = medOf(b.meds) or mMin,
+                                    qty = medOf(b.qtys) or 0,
+                                    listings = medOf(b.lists) or 1,
+                                    daily = true,
+                                })
+                            end
+                        end
+                        for _, pt in ipairs(recent) do table.insert(merged, pt) end
+                        AM.region.history[itemID] = merged
+                        report.historyRolled = report.historyRolled + (oldCount - #dayOrder)
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2) Evict stale non-protected realmLatest / realmStats entries (> 45d unseen)
+    if type(AM.region.realmLatest) == "table" then
+        for itemID, rec in pairs(AM.region.realmLatest) do
+            if type(itemID) == "number" and not protected[itemID] then
+                local lastT = (type(rec) == "table" and tonumber(rec.t)) or 0
+                if lastT > 0 and lastT < staleCutoff then
+                    AM.region.realmLatest[itemID] = nil
+                    if type(AM.region.realmStats) == "table" then
+                        AM.region.realmStats[itemID] = nil
+                    end
+                    report.realmEvicted = report.realmEvicted + 1
+                end
+            end
+        end
+    end
+    if type(AM.region.realmStats) == "table" then
+        for itemID, st in pairs(AM.region.realmStats) do
+            if type(itemID) == "number" and not protected[itemID] then
+                local hasLatest = AM.region.realmLatest and AM.region.realmLatest[itemID]
+                local lastT = (type(st) == "table" and tonumber(st.lastSampleT)) or 0
+                if (not hasLatest) and lastT > 0 and lastT < staleCutoff then
+                    AM.region.realmStats[itemID] = nil
+                    report.realmEvicted = report.realmEvicted + 1
+                end
+            end
+        end
+    end
+
+    -- 3) Prune unreferenced stale itemCache entries (> 60d old)
+    if type(AM.db.itemCache) == "table" then
+        local ref = {}
+        for id in pairs(protected) do ref[id] = true end
+        markTableKeys(AM.region.realmLatest)
+        if type(AM.region.realmLatest) == "table" then
+            for id in pairs(AM.region.realmLatest) do if type(id) == "number" then ref[id] = true end end
+        end
+        if type(AM.region.mobLoot) == "table" then
+            for _, m in pairs(AM.region.mobLoot) do
+                if type(m) == "table" and type(m.drops) == "table" then
+                    for id in pairs(m.drops) do ref[id] = true end
+                end
+            end
+        end
+        if type(AM.region.nodeLoot) == "table" then
+            for _, n in pairs(AM.region.nodeLoot) do
+                if type(n) == "table" and type(n.drops) == "table" then
+                    for id in pairs(n.drops) do ref[id] = true end
+                end
+            end
+        end
+        for itemID, ci in pairs(AM.db.itemCache) do
+            if type(itemID) == "number" and not ref[itemID] then
+                local ct = (type(ci) == "table" and tonumber(ci.t)) or 0
+                if ct > 0 and ct < cacheCutoff then
+                    AM.db.itemCache[itemID] = nil
+                    report.cachePruned = report.cachePruned + 1
+                end
+            end
+        end
+    end
+
+    AM.db.lastCompactT = now
+    return report
+end
+
+-- Epoch cache for BuildMacroIndexHistory (avoids re-bucketing on every UI refresh)
+local macroIndexCache = nil
+local macroIndexCacheRegion = nil
+
+AM.Subscribe(function(event)
+    if event == "DB_READY" or event == "HISTORY_UPDATED" or event == "WATCHLIST_CHANGED" or event == "FULL_SCAN_COMPLETE" then
+        macroIndexCache = nil
+        macroIndexCacheRegion = nil
+    end
+end)
 
 -- Robust Equal-weighted Commodity Basket Index (Base = 100.0; winsorized + trimmed against single-item spikes)
 function Core.BuildMacroIndexHistory()
     if not AM.region then return {} end
+    if macroIndexCache and macroIndexCacheRegion == AM.region then
+        return macroIndexCache
+    end
     -- Bucket all tracked commodity scans into 15-minute slots
     local buckets = {}
     local basePrice = {}
@@ -1025,6 +1231,8 @@ function Core.BuildMacroIndexHistory()
             table.insert(out, { t = bk.t, min = idxVal, med = idxVal, qty = n })
         end
     end
+    macroIndexCache = out
+    macroIndexCacheRegion = AM.region
     return out
 end
 
@@ -1054,27 +1262,33 @@ bootFrame:SetScript("OnEvent", function(_, event, arg1)
             end
         end
         AM.Notify("DB_READY")
+        -- Run automatic SavedVariables compaction at most once every 24h
+        if AM.db and ((time() - (tonumber(AM.db.lastCompactT) or 0)) >= 86400) then
+            pcall(Core.CompactStorage)
+        end
         if AM.settings and AM.settings.loginBanner == true then
             print("|cff38bdf8[Azeroth Meteorology]|r v" .. AM.VERSION .. " loaded. Click |cff38bdf8AM|r on minimap or /am (/am breakers for settings).")
         end
     elseif event == "GET_ITEM_INFO_RECEIVED" and arg1 and AM.region then
-        -- Persist static gear metadata + requested Mob EV drops so WoW cache eviction never hides items
+        -- Persist static gear metadata + requested Mob EV drops in place (preserves extra fields)
         if AM.db and type(AM.db.itemCache) == "table" and tonumber(arg1) then
             local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, icon, sellPrice, classID, subClassID = Core.GetItemInfo(arg1)
             if name and (classID == 2 or classID == 4 or itemLoadRequested[arg1]) then
-                local prev = AM.db.itemCache[arg1]
-                AM.db.itemCache[arg1] = {
-                    n = name,
-                    q = quality or 1,
-                    il = ilvl or 0,
-                    rl = reqLevel or 0,
-                    ic = icon or Core.GetItemIcon(arg1),
-                    el = equipLoc,
-                    cl = classID,
-                    sc = subClassID,
-                    sp = (sellPrice ~= nil) and sellPrice or ((type(prev) == "table") and prev.sp or nil),
-                    s = (type(prev) == "table") and prev.s or nil,
-                }
+                local rec = AM.db.itemCache[arg1]
+                if type(rec) ~= "table" then
+                    rec = {}
+                    AM.db.itemCache[arg1] = rec
+                end
+                rec.n = name
+                rec.q = quality or 1
+                rec.il = ilvl or 0
+                rec.rl = reqLevel or 0
+                rec.ic = icon or Core.GetItemIcon(arg1)
+                rec.el = equipLoc
+                rec.cl = classID
+                rec.sc = subClassID
+                if sellPrice ~= nil then rec.sp = sellPrice end
+                rec.t = time()
             end
         end
         if Core.GetWatchlist()[arg1] then
@@ -1154,6 +1368,15 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         end
     elseif cmd == "suffixprobe" then
         if AM.SuffixProbe then AM.SuffixProbe.Command(rest) end
+    elseif cmd == "compact" then
+        local r = Core.CompactStorage()
+        local txCompacted = (AM.Ledger and AM.Ledger.CompactOldTransactions) and AM.Ledger.CompactOldTransactions(90) or 0
+        if r then
+            print(string.format(
+                "|cff38bdf8[Azeroth Meteorology]|r Storage compacted: %d daily history rollups, %d orphaned histories, %d stale AH items, %d cache rows, %d ledger buckets.",
+                r.historyRolled, r.orphanHistRemoved, r.realmEvicted, r.cachePruned, txCompacted or 0
+            ))
+        end
     elseif cmd == "tooltips" or cmd == "tips" then
         AM.settings.showTooltips = not AM.settings.showTooltips
         print("|cff38bdf8[Azeroth Meteorology]|r Item tooltips " .. (AM.settings.showTooltips and "ENABLED" or "DISABLED"))
@@ -1170,6 +1393,31 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
             print("|cff38bdf8[Azeroth Meteorology]|r Saved Bank Alt: " .. name)
         else
             print("|cff38bdf8[Azeroth Meteorology]|r Cleared saved Bank Alt.")
+        end
+    elseif cmd == "route" then
+        local cat, altName = (rest or ""):match("^%s*(%S+)%s*(.-)%s*$")
+        if cat and AM.Logistics and AM.Logistics.SetMailRouteRecipient then
+            local rk, clean = AM.Logistics.SetMailRouteRecipient(cat, altName or "")
+            local rDef = AM.Logistics.GetMailRouteDef(rk)
+            if clean ~= "" then
+                print(string.format("|cff38bdf8[Azeroth Meteorology]|r Mail Route %s -> %s", rDef.short, clean))
+            else
+                print(string.format("|cff38bdf8[Azeroth Meteorology]|r Cleared Mail Route %s (falls back to Bank Alt).", rDef.short))
+            end
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r Usage: /am route <bank|ore|herb|cloth|leather|enchant> <AltName|clear>")
+        end
+    elseif cmd == "hud" or cmd == "minihud" then
+        if AM.Hud and AM.Hud.Toggle then
+            local on = AM.Hud.Toggle()
+            print("|cff38bdf8[Azeroth Meteorology]|r Compact Ticker HUD " .. (on and "ENABLED (drag to reposition)" or "DISABLED"))
+        else
+            print("|cff38bdf8[Azeroth Meteorology]|r Compact Ticker HUD requires a full WoW client restart to load UI_Hud.lua.")
+        end
+    elseif cmd == "loop" or cmd == "routeopt" then
+        if AM.NodeMap and AM.NodeMap.ToggleFarmLoop then
+            local on = AM.NodeMap.ToggleFarmLoop()
+            print("|cff38bdf8[Azeroth Meteorology]|r World Map Optimal Farm Loop " .. (on and "ON" or "OFF"))
         end
     elseif cmd == "farm" or cmd == "session" then
         if AM.MobLoot then

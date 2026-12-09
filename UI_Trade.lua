@@ -8,13 +8,16 @@ local makeButton = UI.MakeButton
 local state = UI.State
 
 local showIgnoredSell = false
-local sellSubMode = "BAGS"          -- BAGS | CASHOUT
+local sellSubMode = "BAGS"          -- BAGS | CASHOUT | FLIPS | CRAFTARB
 local cashOutMinPct = 8             -- 5 | 8 | 15 | 25
+local flipsMatsOnly = true          -- hide BoE weapons/armor in Active Flips by default
+local craftArbReadyOnly = false     -- filter Craft Arb to cross-alt owned mats only
+local armedFlipCloseID = nil
 local analyticsLens = "COMMODITIES" -- COMMODITIES | WEAPONS | ARMOR_TYPE | ARMOR_SLOT
 local analyticsSub = "ALL"
 local analyticsSort = "PRICE"       -- PRICE | CAP | QTY
 local analyticsMinListings = 2
-local ordersSort = "DEFAULT"
+local ordersSort = "DEFAULT"        -- DEFAULT | LOW | HIGH | UNDERCUT
 
 local function orderValue(order)
     local value = order.totalPrice
@@ -51,8 +54,9 @@ local function buildSellTab(parent)
     }, "ANCHOR_BOTTOMRIGHT")
     p._bagsModeBtn = bagsModeBtn
 
-    local cashModeBtn = makeButton(bar, "CASH OUT", 92, 22, function()
+    local cashModeBtn = makeButton(bar, "CASH OUT", 88, 22, function()
         sellSubMode = "CASHOUT"
+        armedFlipCloseID = nil
         if p._scroll and p._scroll.SetVerticalScroll then p._scroll:SetVerticalScroll(0) end
         UI.Refresh()
     end)
@@ -66,6 +70,40 @@ local function buildSellTab(parent)
         },
     }, "ANCHOR_BOTTOMRIGHT")
     p._cashModeBtn = cashModeBtn
+
+    local flipsModeBtn = makeButton(bar, "FLIPS", 74, 22, function()
+        sellSubMode = "FLIPS"
+        armedFlipCloseID = nil
+        if p._scroll and p._scroll.SetVerticalScroll then p._scroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    flipsModeBtn:SetPoint("LEFT", cashModeBtn, "RIGHT", 4, 0)
+    flipsModeBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    UI.AttachTooltip(flipsModeBtn, {
+        title = "Active Flips Position Book (3.0)",
+        lines = {
+            "Tracks every open commodity lot you bought to resell: avg cost, last buy, breakeven (+5% AH cut), and live unrealized profit.",
+            "Shows how much is in bags/bank vs listed on the AH, days held, and capital concentration %.",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
+    p._flipsModeBtn = flipsModeBtn
+
+    local craftModeBtn = makeButton(bar, "CRAFT ARB", 84, 22, function()
+        sellSubMode = "CRAFTARB"
+        armedFlipCloseID = nil
+        if p._scroll and p._scroll.SetVerticalScroll then p._scroll:SetVerticalScroll(0) end
+        UI.Refresh()
+    end)
+    craftModeBtn:SetPoint("LEFT", flipsModeBtn, "RIGHT", 4, 0)
+    craftModeBtn._label:SetFont(STANDARD_TEXT_FONT, 9, "")
+    UI.AttachTooltip(craftModeBtn, {
+        title = "Cross-Alt Craft, Smelt & 3:1 Essence Arbitrage",
+        lines = {
+            "Finds profitable 3:1 Enchanting Essence splits/combines, Mining smelts/alloys, and learned recipes across ALL your alts.",
+            "Hover any row for the Make-vs-Buy Shopping List (owned cross-alt mats vs AH shortfall).",
+        },
+    }, "ANCHOR_BOTTOMRIGHT")
+    p._craftModeBtn = craftModeBtn
 
     local scanBagsBtn = makeButton(bar, "SCAN BAGS", 82, 22, function()
         local items = AM.Core.GetSellableBagItems()
@@ -184,8 +222,59 @@ local function buildSellTab(parent)
     cashMinBtn:Hide()
     p._cashMinBtn = cashMinBtn
 
+    -- Active Flips mode controls (shown only when sellSubMode == "FLIPS")
+    local flipsScanBtn = makeButton(bar, "SCAN FLIPS", 82, 22, function()
+        if not AM.Ledger or not AM.Ledger.GetActiveFlips then return end
+        local list = AM.Ledger.GetActiveFlips({ matsOnly = flipsMatsOnly })
+        local ids = {}
+        for i = 1, math.min(#list, 30) do
+            table.insert(ids, list[i].id)
+        end
+        if #ids > 0 and AM.Scanner and AM.Scanner.ScanItemList then
+            AM.Scanner.ScanItemList(ids)
+        end
+    end)
+    flipsScanBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(flipsScanBtn, {
+        title = "Scan All Active Flip Lots",
+        lines = { "Refreshes live AH prices for every open flip position in your book." },
+    })
+    flipsScanBtn:Hide()
+    p._flipsScanBtn = flipsScanBtn
+
+    local flipsFilterBtn = makeButton(bar, "MATS ONLY", 74, 22, function()
+        flipsMatsOnly = not flipsMatsOnly
+        UI.Refresh()
+    end)
+    flipsFilterBtn:SetPoint("RIGHT", flipsScanBtn, "LEFT", -4, 0)
+    UI.AttachTooltip(flipsFilterBtn, {
+        title = "Active Flips Pool Filter",
+        lines = {
+            "MATS ONLY: Shows stackable commodities & trade goods (hides BoE weapons/armor).",
+            "ALL UNBOUND: Also includes unbound BoE gear currently in bags/bank/AH.",
+            "Soulbound items and Keepers are always hidden automatically.",
+        },
+    })
+    flipsFilterBtn:Hide()
+    p._flipsFilterBtn = flipsFilterBtn
+
+    local craftReadyBtn = makeButton(bar, "ALL ARB", 72, 22, function()
+        craftArbReadyOnly = not craftArbReadyOnly
+        UI.Refresh()
+    end)
+    craftReadyBtn:SetPoint("RIGHT", -6, 0)
+    UI.AttachTooltip(craftReadyBtn, {
+        title = "Filter by Owned Cross-Alt Mats",
+        lines = {
+            "ALL ARB: Shows every profitable 3:1 Essence, Smelt & Cross-Alt Craft (even if you need to buy mats on the AH).",
+            "READY ONLY: Only shows plays you already hold enough mats for across your alts' bags & banks.",
+        },
+    })
+    craftReadyBtn:Hide()
+    p._craftReadyBtn = craftReadyBtn
+
     local infoHit = CreateFrame("Frame", nil, bar)
-    infoHit:SetPoint("LEFT", cashModeBtn, "RIGHT", 8, 0)
+    infoHit:SetPoint("LEFT", flipsModeBtn, "RIGHT", 8, 0)
     infoHit:SetPoint("RIGHT", prevD, "LEFT", -6, 0)
     infoHit:SetHeight(28)
     infoHit:EnableMouse(true)
@@ -202,6 +291,10 @@ local function buildSellTab(parent)
             GameTooltip:AddLine("Stash Cash-Out (All Alts)", 0.20, 0.83, 0.60)
             GameTooltip:AddLine("Total estimated gold (after 5% AH cut) sitting in your characters' bags & banks on items currently spiked above normal price.", 0.85, 0.90, 0.95, true)
             GameTooltip:AddLine("Click any row's Chart button to inspect its price history before fetching it.", 0.58, 0.68, 0.78, true)
+        elseif sellSubMode == "FLIPS" then
+            GameTooltip:AddLine("Active Flips Position Book", 0.75, 0.52, 0.99)
+            GameTooltip:AddLine("Live mark-to-market view of every open bought flip lot across your alts.", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("BE = minimum AH list price to break even after the 5% cut. Click Chart to see your cost line and buy/sell dots!", 0.58, 0.68, 0.78, true)
         else
             GameTooltip:AddLine("Future Gains (AH vs NPC Vendor)", 0.22, 0.74, 0.97)
             GameTooltip:AddLine("Extra gold you will earn by auctioning your sellable bag items instead of vendoring them (after the 5% AH cut).", 0.85, 0.90, 0.95, true)
@@ -222,6 +315,8 @@ local function buildSellTab(parent)
     p._content = content
     p._rows = {}
     p._cashRows = {}
+    p._flipRows = {}
+    p._craftRows = {}
 
     local emptyLbl = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     emptyLbl:SetPoint("CENTER", sf, "CENTER", 0, 0)
@@ -257,15 +352,29 @@ local function buildOrdersTab(parent)
             "Unknown prices are excluded. QUERY ORDERS refreshes the current character only." },
     })
 
-    local qBtn = makeButton(bar, "QUERY ORDERS", 102, 22, function()
+    local qBtn = makeButton(bar, "QUERY ORDERS", 98, 22, function()
         AM.Ledger.QueryOwnedOrders()
     end)
     qBtn:SetPoint("RIGHT", -6, 0)
-    summary:SetPoint("RIGHT", qBtn, "LEFT", -8, 0)
     UI.AttachTooltip(qBtn, {
         title = "Refresh Your Active Auctions",
         lines = { "Queries owned listings for the current character while the Auction House is open.",
             "Other characters' snapshots and market prices may be stale." },
+    })
+
+    local ucBtn = makeButton(bar, "CHECK UNDERCUTS", 114, 22, function()
+        if AM.Scanner and AM.Scanner.ScanOwnedOrders then
+            AM.Scanner.ScanOwnedOrders()
+        end
+    end)
+    ucBtn:SetPoint("RIGHT", qBtn, "LEFT", -4, 0)
+    summary:SetPoint("RIGHT", ucBtn, "LEFT", -8, 0)
+    UI.AttachTooltip(ucBtn, {
+        title = "1-Click Live Undercut Scan (3.0)",
+        lines = {
+            "Refreshes your active auctions and live-scans ONLY the items you currently have posted.",
+            "Detects real undercuts, same-price LIFO commodity ties, and tiny bait traps with deposit-aware advice.",
+        },
     })
 
     local sortBar = CreateFrame("Frame", nil, p, "BackdropTemplate")
@@ -278,9 +387,10 @@ local function buildOrdersTab(parent)
     sortLabel:SetText("SORT:")
     p._orderSortBtns = {}
     local sorts = {
-        { "DEFAULT", "CHAR / NAME", 90 },
-        { "LOW", "TOTAL LOW", 86 },
-        { "HIGH", "TOTAL HIGH", 90 },
+        { "DEFAULT",  "CHAR / NAME", 88 },
+        { "UNDERCUT", "UNDERCUTS",   80 },
+        { "LOW",      "TOTAL LOW",   82 },
+        { "HIGH",     "TOTAL HIGH",  86 },
     }
     local previous = sortLabel
     for _, entry in ipairs(sorts) do
@@ -685,14 +795,130 @@ local function onCashOutChartClick(self)
     UI.Refresh()
 end
 
+local function onFlipLotChartClick(self)
+    if self._itemID and UI.InspectItem then UI.InspectItem(self._itemID) end
+end
+
+local function onCraftArbBuyMatClick(self)
+    local id = self._buyID
+    local nm = self._buyName
+    if not id then return end
+    if AM.Core and AM.Core.OpenItemToBuy then
+        local ok, msg = AM.Core.OpenItemToBuy(id, nm)
+        if not ok and msg then
+            print("|cff38bdf8[Azeroth Meteorology]|r " .. tostring(msg))
+        end
+    elseif AM.Core and AM.Core.SearchAHItem and nm then
+        AM.Core.SearchAHItem(nm)
+    end
+end
+
+local function onCraftArbEnter(self)
+    local op = self._arbData
+    if not op then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    local qtyTag = (op.outQty and op.outQty > 1) and (" (x" .. tostring(op.outQty) .. ")") or ""
+    GameTooltip:AddLine(tostring(op.name) .. qtyTag .. "  [" .. tostring(op.actionTag or "CRAFT") .. "]", 0.22, 0.74, 0.97)
+    if op.crafter and op.crafter ~= "" then
+        GameTooltip:AddDoubleLine("Crafter / Source:", tostring(op.crafter) .. (op.prof ~= "" and (" · " .. op.prof) or ""), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+    end
+    GameTooltip:AddDoubleLine("Mat Cost:", AM.Core.FormatGold(op.matCost), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+    GameTooltip:AddDoubleLine("Net AH Proceeds (after 5%):", AM.Core.FormatGold(op.outNet or op.bestRev or 0), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+    GameTooltip:AddDoubleLine("Net Profit:",
+        string.format("+%s (+%.0f%% ROI)", AM.Core.FormatGold(op.profit or 0), op.roiPct or 0),
+        0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+    if (op.craftableAlts or 0) > 0 then
+        GameTooltip:AddDoubleLine("Ready From Alts (Bags+Bank):", tostring(op.craftableAlts) .. "x ready now!", 0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+    end
+    if type(op.shoppingList) == "table" and #op.shoppingList > 0 then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Make-vs-Buy Shopping List (per 1 craft):", 0.58, 0.64, 0.72)
+        for _, s in ipairs(op.shoppingList) do
+            local statusStr
+            local sr, sg, sb = 0.20, 0.83, 0.60
+            if s.toBuy > 0 then
+                statusStr = string.format("Buy %dx (%s)%s", s.toBuy, AM.Core.FormatGold(s.buyCost, true), s.isVendor and " vendor" or "")
+                sr, sg, sb = 0.96, 0.62, 0.04
+            else
+                statusStr = string.format("OWN %d / %d", s.own, s.need)
+            end
+            GameTooltip:AddDoubleLine(string.format("  %dx %s", s.need, tostring(s.name)), statusStr, 0.85, 0.90, 0.95, sr, sg, sb)
+            if s.makeHint then
+                GameTooltip:AddLine(string.format("    Tip: Smelt %s instead to save %s/bar!",
+                    tostring(s.makeHint.oreName), AM.Core.FormatGold(s.makeHint.savePerUnit, true)), 0.22, 0.74, 0.97)
+            end
+        end
+        if (op.buyOutlay or 0) > 0 then
+            GameTooltip:AddDoubleLine("AH Outlay Needed (1x):", AM.Core.FormatGold(op.buyOutlay), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+        end
+    end
+    GameTooltip:AddLine("Click Chart for price history · Click Buy Mat to open missing reagent in AH.", 0.52, 0.62, 0.72, true)
+    GameTooltip:Show()
+end
+
+local function onFlipLotCloseClick(self)
+    local id = self._itemID
+    if not id then return end
+    if armedFlipCloseID == id then
+        armedFlipCloseID = nil
+        if AM.Ledger and AM.Ledger.CloseFlipLot then
+            AM.Ledger.CloseFlipLot(id, self._itemName)
+        end
+        UI.Refresh()
+    else
+        armedFlipCloseID = id
+        UI.Refresh()
+    end
+end
+
+local function onFlipLotEnter(self)
+    local fl = self._flipData
+    if not fl then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(tostring(fl.name) .. "  x" .. AM.Core.FormatQty(fl.openQty), 0.75, 0.52, 0.99)
+    GameTooltip:AddDoubleLine("Total Cost Basis:", AM.Core.FormatGold(fl.openCost) .. string.format(" (%.0f%% of book)", fl.concentrationPct or 0), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+    GameTooltip:AddDoubleLine("Avg Cost / Last Buy:", AM.Core.FormatGold(fl.avgCost, true) .. " / " .. AM.Core.FormatGold(fl.lastUnit, true), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+    GameTooltip:AddDoubleLine("Breakeven List Price (+5% cut):", AM.Core.FormatGold(fl.breakeven, true), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+    if fl.liveMin then
+        GameTooltip:AddDoubleLine("Live AH Min / Typical:", AM.Core.FormatGold(fl.liveMin, true) .. (fl.median and (" / " .. AM.Core.FormatGold(fl.median, true)) or ""), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
+        local pr = fl.unrealizedProfit or 0
+        local sign = pr >= 0 and "+" or ""
+        local r, g, b = (pr >= 0) and 0.20 or 0.96, (pr >= 0) and 0.83 or 0.36, (pr >= 0) and 0.60 or 0.36
+        GameTooltip:AddDoubleLine("Unrealized Net P&L:", string.format("%s%s (%+.0f%%)", sign, AM.Core.FormatGold(pr, true), fl.unrealizedPct or 0), 0.75, 0.82, 0.90, r, g, b)
+    else
+        GameTooltip:AddLine("No AH snapshot yet — click SCAN FLIPS at the Auction House.", 0.58, 0.64, 0.72, true)
+    end
+    GameTooltip:AddDoubleLine("Inventory Split:", string.format("%s bags/bank · %s on AH", AM.Core.FormatQty(fl.stashedQty or 0), AM.Core.FormatQty(fl.ahQty or 0)), 0.75, 0.82, 0.90, 0.22, 0.74, 0.97)
+    if fl.daysHeld and fl.daysHeld > 0 then
+        GameTooltip:AddDoubleLine("Time Since Last Buy:", string.format("%.1f days", fl.daysHeld), 0.75, 0.82, 0.90, 0.75, 0.82, 0.90)
+    end
+    if fl.expired and fl.expired > 0 then
+        GameTooltip:AddDoubleLine("Historical Expiries:", tostring(fl.expired) .. "x unsold", 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+    end
+    GameTooltip:AddLine("Click Chart to view cost line & fill dots · 2-click Close to clear lot if consumed.", 0.52, 0.62, 0.72, true)
+    GameTooltip:Show()
+end
+
 local function refreshSell(p)
     local cashOps, cashTotal = {}, 0
     if AM.Ledger and AM.Ledger.GetCashOutOpportunities then
         cashOps, cashTotal = AM.Ledger.GetCashOutOpportunities(cashOutMinPct)
     end
+    local flipLots, flipTotals = {}, { count = 0, profitCount = 0, waterCount = 0, totalCost = 0, totalNetMarket = 0, totalUnrealized = 0 }
+    if AM.Ledger and AM.Ledger.GetActiveFlips then
+        flipLots, flipTotals = AM.Ledger.GetActiveFlips({ matsOnly = flipsMatsOnly })
+    end
+    local craftOps = {}
+    if AM.CraftProfit and AM.CraftProfit.GetAccountArbitrage then
+        craftOps = AM.CraftProfit.GetAccountArbitrage({ minProfit = 100, minRoiPct = 5 })
+    end
 
-    local isCash = (sellSubMode == "CASHOUT")
-    if p._bagsModeBtn then p._bagsModeBtn:SetActive(not isCash) end
+    local isCash  = (sellSubMode == "CASHOUT")
+    local isFlips = (sellSubMode == "FLIPS")
+    local isCraft = (sellSubMode == "CRAFTARB")
+    local isBags  = (not isCash) and (not isFlips) and (not isCraft)
+
+    if p._bagsModeBtn then p._bagsModeBtn:SetActive(isBags) end
     if p._cashModeBtn then
         p._cashModeBtn:SetActive(isCash)
         p._cashModeBtn._label:SetText(#cashOps > 0 and ("CASH OUT (" .. #cashOps .. ")") or "CASH OUT")
@@ -701,25 +927,56 @@ local function refreshSell(p)
             p._cashModeBtn._label:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
         end
     end
+    if p._flipsModeBtn then
+        p._flipsModeBtn:SetActive(isFlips)
+        p._flipsModeBtn._label:SetText(#flipLots > 0 and ("FLIPS (" .. #flipLots .. ")") or "FLIPS")
+        if flipTotals.profitCount > 0 and not isFlips then
+            p._flipsModeBtn:SetBackdropBorderColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 0.9)
+            p._flipsModeBtn._label:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+        end
+    end
+    if p._craftModeBtn then
+        p._craftModeBtn:SetActive(isCraft)
+        p._craftModeBtn._label:SetText(#craftOps > 0 and ("CRAFT (" .. #craftOps .. ")") or "CRAFT ARB")
+        if #craftOps > 0 and not isCraft then
+            p._craftModeBtn:SetBackdropBorderColor(0.75, 0.52, 0.99, 0.9)
+            p._craftModeBtn._label:SetTextColor(0.75, 0.52, 0.99, 1)
+        end
+    end
 
-    if p._scanBagsBtn then p._scanBagsBtn:SetShown(not isCash) end
-    if p._baitBtn then p._baitBtn:SetShown(not isCash) end
-    if p._floorBtn then p._floorBtn:SetShown(not isCash) end
-    if p._hidBtn then p._hidBtn:SetShown(not isCash) end
+    if p._scanBagsBtn then p._scanBagsBtn:SetShown(isBags) end
+    if p._baitBtn then p._baitBtn:SetShown(isBags) end
+    if p._floorBtn then p._floorBtn:SetShown(isBags) end
+    if p._hidBtn then p._hidBtn:SetShown(isBags) end
     if p._durBtns then
-        for _, b in pairs(p._durBtns) do b:SetShown(not isCash) end
+        for _, b in pairs(p._durBtns) do b:SetShown(isBags) end
     end
     if p._cashScanBtn then p._cashScanBtn:SetShown(isCash) end
     if p._cashMinBtn then
         p._cashMinBtn:SetShown(isCash)
         p._cashMinBtn._label:SetText("MIN: +" .. tostring(cashOutMinPct) .. "%")
     end
+    if p._flipsScanBtn then p._flipsScanBtn:SetShown(isFlips) end
+    if p._flipsFilterBtn then
+        p._flipsFilterBtn:SetShown(isFlips)
+        p._flipsFilterBtn._label:SetText(flipsMatsOnly and "MATS ONLY" or "ALL ITEMS")
+        p._flipsFilterBtn:SetActive(flipsMatsOnly)
+    end
+    if p._craftReadyBtn then
+        p._craftReadyBtn:SetShown(isCraft)
+        p._craftReadyBtn._label:SetText(craftArbReadyOnly and "READY ONLY" or "ALL ARB")
+        p._craftReadyBtn:SetActive(craftArbReadyOnly)
+    end
 
     if p._infoHit then
         p._infoHit:ClearAllPoints()
-        p._infoHit:SetPoint("LEFT", p._cashModeBtn, "RIGHT", 8, 0)
+        p._infoHit:SetPoint("LEFT", p._craftModeBtn or p._flipsModeBtn, "RIGHT", 8, 0)
         if isCash and p._cashMinBtn then
             p._infoHit:SetPoint("RIGHT", p._cashMinBtn, "LEFT", -8, 0)
+        elseif isFlips and p._flipsFilterBtn then
+            p._infoHit:SetPoint("RIGHT", p._flipsFilterBtn, "LEFT", -8, 0)
+        elseif isCraft and p._craftReadyBtn then
+            p._infoHit:SetPoint("RIGHT", p._craftReadyBtn, "LEFT", -8, 0)
         elseif p._durLeftAnchor then
             p._infoHit:SetPoint("RIGHT", p._durLeftAnchor, "LEFT", -6, 0)
         end
@@ -727,6 +984,256 @@ local function refreshSell(p)
 
     local rowW = math.max(660, (p._scroll:GetWidth() or 760) - 6)
     p._content:SetWidth(rowW)
+
+    if p._craftRows then
+        for _, r in ipairs(p._craftRows) do r:Hide() end
+    end
+
+    if isCraft then
+        for _, r in ipairs(p._rows) do r:Hide() end
+        if p._cashRows then for _, r in ipairs(p._cashRows) do r:Hide() end end
+        if p._flipRows then for _, r in ipairs(p._flipRows) do r:Hide() end end
+
+        local shownOps = {}
+        local readyCount = 0
+        for _, op in ipairs(craftOps) do
+            if (op.craftableAlts or 0) > 0 then readyCount = readyCount + 1 end
+            if (not craftArbReadyOnly) or (op.craftableAlts or 0) > 0 then
+                table.insert(shownOps, op)
+            end
+        end
+
+        if #shownOps == 0 then
+            if p._info then
+                p._info:SetText("CRAFT ARB: |cff64748bNo profitable plays right now|r")
+            end
+            if p._empty then
+                p._empty:SetText(craftArbReadyOnly
+                    and "No profitable crafts ready from your current cross-alt stock.\nClick READY ONLY -> ALL ARB to see plays where buying mats on the AH still profits!"
+                    or "No profitable 3:1 Essence, Smelt, or Craft arbitrage found yet.\nRun FULL AH and open your profession windows on alts to populate recipes.")
+                p._empty:Show()
+            end
+            p._content:SetHeight(1)
+            return
+        end
+
+        if p._empty then p._empty:Hide() end
+        if p._info then
+            p._info:SetText(string.format("CRAFT ARB (%d plays · |cff34d399%d ready from alts|r)", #shownOps, readyCount))
+        end
+
+        for i, op in ipairs(shownOps) do
+            local r = p._craftRows[i]
+            if not r then
+                r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
+                r:SetHeight(42)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(24, 24)
+                r._ico:SetPoint("LEFT", 6, 0)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 8, -2)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -310, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._meta = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._meta:SetPoint("BOTTOMLEFT", r._ico, "BOTTOMRIGHT", 8, 2)
+                r._meta:SetPoint("RIGHT", r, "RIGHT", -310, 0)
+                r._meta:SetJustifyH("LEFT")
+                r._meta:SetWordWrap(false)
+                r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+
+                r._buyBtn = makeButton(r, "Buy Mat", 54, 20, onCraftArbBuyMatClick)
+                r._buyBtn:SetPoint("RIGHT", -6, 0)
+                r._buyBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                r._chartBtn = makeButton(r, "Chart", 46, 20, onFlipLotChartClick)
+                r._chartBtn:SetPoint("RIGHT", r._buyBtn, "LEFT", -4, 0)
+                r._chartBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+
+                r._pnl = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._pnl:SetPoint("TOPRIGHT", r._chartBtn, "TOPLEFT", -8, -1)
+                r._pnl:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r._sub = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._sub:SetPoint("BOTTOMRIGHT", r._chartBtn, "BOTTOMLEFT", -8, 1)
+                r._sub:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._sub:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+
+                r:EnableMouse(true)
+                r:SetScript("OnEnter", onCraftArbEnter)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                p._craftRows[i] = r
+            end
+
+            r:SetWidth(rowW)
+            local bCol = (op.kind == "ESSENCE") and { 0.75, 0.52, 0.99 }
+                or ((op.craftableAlts or 0) > 0 and COLORS.emerald or COLORS.border)
+            styleBox(r, COLORS.bg, bCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 45)
+            r._arbData = op
+            r._ico:SetTexture(op.outIcon or 134400)
+
+            local kindHex = (op.kind == "ESSENCE") and "|cffc084fc" or ((op.kind == "SMELT") and "|cfff59e0b" or "|cff38bdf8")
+            local whoTag = (op.kind == "CRAFT" and op.crafter ~= "") and (" · " .. op.crafter) or ""
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(string.format("%s[%s%s]|r  %s", kindHex, op.actionTag or "CRAFT", whoTag, op.name or "?"))
+
+            local shopStr
+            if (op.craftableAlts or 0) > 0 then
+                shopStr = string.format("|cff34d399Ready: %dx from alts|r", op.craftableAlts)
+            elseif (op.buyOutlay or 0) > 0 then
+                shopStr = string.format("Buy mats: |cfff59e0b%s|r", AM.Core.FormatGold(op.buyOutlay, true))
+            else
+                shopStr = "Hover for shopping list"
+            end
+            r._meta:SetText(string.format("Mats %s -> Net %s  ·  %s",
+                AM.Core.FormatGold(op.matCost, true), AM.Core.FormatGold(op.outNet or op.bestRev or 0, true), shopStr))
+
+            r._pnl:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+            r._pnl:SetText(string.format("+%s (+%.0f%%)", AM.Core.FormatGold(op.profit or 0, true), op.roiPct or 0))
+            r._sub:SetText("per craft" .. ((op.outQty and op.outQty > 1) and (" (x" .. op.outQty .. ")") or ""))
+
+            r._chartBtn._itemID = op.outItemID
+            r._buyBtn._buyID = op.firstBuyID
+            r._buyBtn._buyName = op.firstBuyName
+            r._buyBtn:SetShown(op.firstBuyID ~= nil)
+            r:Show()
+        end
+        p._content:SetHeight(math.max(1, #shownOps * 45))
+        return
+    end
+
+    if isFlips then
+        for _, r in ipairs(p._rows) do r:Hide() end
+        if p._cashRows then for _, r in ipairs(p._cashRows) do r:Hide() end end
+        if p._flipRows then for _, r in ipairs(p._flipRows) do r:Hide() end end
+
+        if #flipLots == 0 then
+            if p._info then
+                p._info:SetText("ACTIVE FLIPS: |cff64748bNo open flip lots right now|r")
+            end
+            if p._empty then
+                p._empty:SetText("No open bought flip lots.\nWhenever you buy commodities on the AH, AM tracks your open lot here until you resell it!")
+                p._empty:Show()
+            end
+            p._content:SetHeight(1)
+            return
+        end
+
+        if p._empty then p._empty:Hide() end
+        if p._info then
+            local u = flipTotals.totalUnrealized or 0
+            local uPct = (flipTotals.totalCost > 0) and ((u / flipTotals.totalCost) * 100) or 0
+            local uCol = (u >= 0) and "|cff34d399+" or "|cfff43f5e"
+            p._info:SetText(string.format("FLIPS (%d): Cost %s · Net %s%s|r (%+.0f%%)",
+                #flipLots, AM.Core.FormatGold(flipTotals.totalCost, true), uCol, AM.Core.FormatGold(u, true), uPct))
+        end
+
+        for i, fl in ipairs(flipLots) do
+            local r = p._flipRows[i]
+            if not r then
+                r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
+                r:SetHeight(42)
+                r._ico = r:CreateTexture(nil, "ARTWORK")
+                r._ico:SetSize(24, 24)
+                r._ico:SetPoint("LEFT", 6, 0)
+                r._name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._name:SetPoint("TOPLEFT", r._ico, "TOPRIGHT", 8, -2)
+                r._name:SetPoint("RIGHT", r, "RIGHT", -310, 0)
+                r._name:SetJustifyH("LEFT")
+                r._name:SetWordWrap(false)
+                r._name:SetFont(STANDARD_TEXT_FONT, 10, "")
+                r._meta = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._meta:SetPoint("BOTTOMLEFT", r._ico, "BOTTOMRIGHT", 8, 2)
+                r._meta:SetPoint("RIGHT", r, "RIGHT", -310, 0)
+                r._meta:SetJustifyH("LEFT")
+                r._meta:SetWordWrap(false)
+                r._meta:SetFont(STANDARD_TEXT_FONT, 9, "")
+                r._meta:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+
+                r._closeBtn = makeButton(r, "Close", 48, 20, onFlipLotCloseClick)
+                r._closeBtn:SetPoint("RIGHT", -6, 0)
+                r._closeBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+                r._chartBtn = makeButton(r, "Chart", 46, 20, onFlipLotChartClick)
+                r._chartBtn:SetPoint("RIGHT", r._closeBtn, "LEFT", -4, 0)
+                r._chartBtn._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+
+                r._pnl = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._pnl:SetPoint("TOPRIGHT", r._chartBtn, "TOPLEFT", -8, -1)
+                r._pnl:SetFont(STANDARD_TEXT_FONT, 10, "OUTLINE")
+                r._be = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                r._be:SetPoint("BOTTOMRIGHT", r._chartBtn, "BOTTOMLEFT", -8, 1)
+                r._be:SetFont(STANDARD_TEXT_FONT, 9, "")
+
+                r:EnableMouse(true)
+                r:SetScript("OnEnter", onFlipLotEnter)
+                r:SetScript("OnLeave", UI.HideTooltip)
+                p._flipRows[i] = r
+            end
+
+            r:SetWidth(rowW)
+            local bCol = (fl.status == "PROFIT") and COLORS.emerald
+                or ((fl.status == "WATER") and COLORS.crimson or COLORS.border)
+            styleBox(r, COLORS.bg, bCol)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 45)
+            r._flipData = fl
+            r._ico:SetTexture(fl.icon)
+
+            local tags = ""
+            if fl.concentrationPct and fl.concentrationPct >= 35 and #flipLots >= 2 then
+                tags = tags .. string.format("  |cfff59e0b[%.0f%% CAP]|r", fl.concentrationPct)
+            end
+            if fl.expired and fl.expired > 0 then
+                tags = tags .. "  |cfff43f5e[EXP x" .. fl.expired .. "]|r"
+            end
+            r._name:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3], 1)
+            r._name:SetText(string.format("%s  |cff64748bx%s|r%s", fl.name, AM.Core.FormatQty(fl.openQty), tags))
+
+            local heldStr = (fl.daysHeld >= 1) and string.format("%.1fd", fl.daysHeld) or string.format("%dh", math.max(1, math.floor(fl.daysHeld * 24)))
+            r._meta:SetText(string.format(
+                "Avg %s · Last %s · BE %s  |cff64748b(%s bag/bank · %s AH · %s)|r",
+                AM.Core.FormatGold(fl.avgCost, true),
+                AM.Core.FormatGold(fl.lastUnit, true),
+                AM.Core.FormatGold(fl.breakeven, true),
+                AM.Core.FormatQty(fl.stashedQty or 0),
+                AM.Core.FormatQty(fl.ahQty or 0),
+                heldStr
+            ))
+
+            if fl.unrealizedProfit ~= nil then
+                local pr = fl.unrealizedProfit
+                local sign = pr >= 0 and "+" or ""
+                local badge = (fl.status == "PROFIT") and "PROFIT " or ((fl.status == "WATER") and "DOWN " or "HOLD ")
+                local pCol = (fl.status == "PROFIT") and COLORS.emerald
+                    or ((fl.status == "WATER") and COLORS.crimson or COLORS.cyan)
+                r._pnl:SetTextColor(pCol[1], pCol[2], pCol[3], 1)
+                r._pnl:SetText(string.format("%s%s%s (%+.0f%%)", badge, sign, AM.Core.FormatGold(pr, true), fl.unrealizedPct or 0))
+                r._be:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._be:SetText("AH " .. AM.Core.FormatGold(fl.liveMin, true) .. " · Cost " .. AM.Core.FormatGold(fl.openCost, true))
+            else
+                r._pnl:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._pnl:SetText("UNSCANNED")
+                r._be:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+                r._be:SetText("Cost " .. AM.Core.FormatGold(fl.openCost, true))
+            end
+
+            r._chartBtn._itemID = fl.id
+            r._closeBtn._itemID = fl.id
+            r._closeBtn._itemName = fl.name
+            local isArmed = (armedFlipCloseID == fl.id)
+            r._closeBtn._label:SetText(isArmed and "Sure?" or "Close")
+            r._closeBtn:SetActive(isArmed)
+            r:Show()
+        end
+        p._content:SetHeight(math.max(1, #flipLots * 45))
+        return
+    end
+
+    if p._flipRows then
+        for _, r in ipairs(p._flipRows) do r:Hide() end
+    end
 
     if isCash then
         for _, r in ipairs(p._rows) do r:Hide() end
@@ -1066,9 +1573,26 @@ end
 
 local function refreshOrders(p)
     local source = AM.Ledger.GetAllOwnedOrders()
+    local evalFn = AM.Ledger and AM.Ledger.EvaluateOrderStatus
     local ranked = {}
-    for i, order in ipairs(source) do ranked[i] = { order = order, index = i, value = orderValue(order) } end
-    if ordersSort ~= "DEFAULT" then
+    local undercutCount, tiedCount = 0, 0
+    for i, order in ipairs(source) do
+        local st = evalFn and evalFn(order) or nil
+        if st and st.code == "UNDERCUT" then undercutCount = undercutCount + 1
+        elseif st and st.code == "SHARED" then tiedCount = tiedCount + 1 end
+        ranked[i] = { order = order, index = i, value = orderValue(order), status = st }
+    end
+    if ordersSort == "UNDERCUT" then
+        table.sort(ranked, function(a, b)
+            local sa = (a.status and a.status.severity) or 0
+            local sb = (b.status and b.status.severity) or 0
+            if sa ~= sb then return sa > sb end
+            local va = a.value or 0
+            local vb = b.value or 0
+            if va ~= vb then return va > vb end
+            return a.index < b.index
+        end)
+    elseif ordersSort ~= "DEFAULT" then
         table.sort(ranked, function(a, b)
             if a.value == nil then
                 if b.value ~= nil then return false end
@@ -1084,11 +1608,24 @@ local function refreshOrders(p)
     p._ordersEmpty:SetShown(#ranked == 0)
     local curChar = AM.Ledger.GetCharKey()
     local ahOpen = AM.Scanner.GetStatus().ahOpen
-    local totalVal, unknown = 0, 0
+    local totalVal, totalNet, unknown = 0, 0, 0
+    local netFn = AM.Ledger and AM.Ledger.GetOwnedOrderNetValue
     for _, row in ipairs(ranked) do
-        if row.value then totalVal = totalVal + row.value else unknown = unknown + 1 end
+        if row.value then
+            totalVal = totalVal + row.value
+            totalNet = totalNet + (netFn and netFn(row.order) or math.floor(row.value * 0.95))
+        else
+            unknown = unknown + 1
+        end
     end
-    p._summary:SetText(string.format("SAVED ORDERS: %d   ·   VALUES*: %s%s", #ranked, AM.Core.FormatGold(totalVal),
+    local ucTag = ""
+    if undercutCount > 0 then
+        ucTag = string.format("   ·   |cfff43f5e%d UNDERCUT|r", undercutCount)
+    elseif tiedCount > 0 then
+        ucTag = string.format("   ·   |cfff59e0b%d TIED|r", tiedCount)
+    end
+    local netTag = (totalNet > 0) and string.format("  |cff94a3b8(NET ~%s)|r", AM.Core.FormatGold(totalNet)) or ""
+    p._summary:SetText(string.format("SAVED ORDERS: %d%s   ·   GROSS*: %s%s%s", #ranked, ucTag, AM.Core.FormatGold(totalVal), netTag,
         unknown > 0 and (" + " .. unknown .. " unknown") or ""))
 
     local rowW = math.max(660, (p._scroll and p._scroll:GetWidth() or 780) - 6)
@@ -1097,6 +1634,7 @@ local function refreshOrders(p)
     for _, r in ipairs(p._rows) do r:Hide() end
     for i, rankedOrder in ipairs(ranked) do
         local o = rankedOrder.order
+        local st = rankedOrder.status
         local r = p._rows[i]
         if not r then
             r = CreateFrame("Frame", nil, p._content, "BackdropTemplate")
@@ -1121,6 +1659,7 @@ local function refreshOrders(p)
             r:SetScript("OnEnter", function(self)
                 local ord = self._orderData
                 if not ord then return end
+                local ev = self._evalStatus
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:AddLine(tostring(ord.name or "Order") .. " x" .. tostring(ord.qty or 1), 0.22, 0.74, 0.97)
                 GameTooltip:AddDoubleLine("Posted By:", tostring(ord.char or "?"), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
@@ -1131,18 +1670,25 @@ local function refreshOrders(p)
                 GameTooltip:AddLine("Saved snapshot; may be stale. Not guaranteed proceeds.", 0.58, 0.64, 0.72, true)
                 if type(ord.t) == "number" and ord.t > 0 then
                     GameTooltip:AddDoubleLine("Captured:", date("%Y-%m-%d %H:%M", ord.t), 0.75, 0.82, 0.90, 0.89, 0.92, 0.96)
-                else
-                    GameTooltip:AddLine("Capture time unknown.", 0.58, 0.64, 0.72)
                 end
-                if ord.priceKind ~= "buyout" or not unit then
-                    GameTooltip:AddLine("Buyout comparison unavailable for this saved price.", 0.58, 0.64, 0.72, true)
-                elseif self._mktMin and self._mktMin < unit then
-                    GameTooltip:AddDoubleLine("Known Market Minimum:", AM.Core.FormatGold(self._mktMin), 0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
-                    GameTooltip:AddLine("UNDERCUT: A lower price was recorded; it may be stale.", 0.96, 0.36, 0.36, true)
-                elseif self._mktMin then
-                    GameTooltip:AddLine("TOP: No lower known price; market data may be stale.", 0.20, 0.83, 0.60, true)
+                if ev and ev.mktMin then
+                    local ageStr = ev.scanAge and (ev.scanAge < 300 and "LIVE" or string.format("%dm old", math.floor(ev.scanAge / 60))) or ""
+                    GameTooltip:AddDoubleLine("Market Min (" .. ageStr .. "):", AM.Core.FormatGold(ev.mktMin), 0.75, 0.82, 0.90,
+                        ev.code == "UNDERCUT" and 0.96 or 0.20, ev.code == "UNDERCUT" and 0.36 or 0.83, ev.code == "UNDERCUT" and 0.36 or 0.60)
+                    if ev.estDeposit and ev.estDeposit > 0 then
+                        GameTooltip:AddDoubleLine("Est. Relist Deposit:", AM.Core.FormatGold(ev.estDeposit, true), 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+                    end
+                    if ev.expired and ev.expired > 0 then
+                        GameTooltip:AddDoubleLine("Past Expiries:", tostring(ev.expired) .. "x unsold", 0.75, 0.82, 0.90, 0.96, 0.62, 0.04)
+                    end
+                    if ev.advice then
+                        local ar, ag, ab = 0.20, 0.83, 0.60
+                        if ev.code == "UNDERCUT" then ar, ag, ab = 0.96, 0.36, 0.36
+                        elseif ev.code == "SHARED" or ev.code == "BAIT" then ar, ag, ab = 0.96, 0.62, 0.04 end
+                        GameTooltip:AddLine("Advisor: " .. ev.advice, ar, ag, ab, true)
+                    end
                 else
-                    GameTooltip:AddLine("UNSCANNED: Run SCAN AH or FULL AH to check if you are still cheapest.", 0.58, 0.64, 0.72, true)
+                    GameTooltip:AddLine("Click CHECK UNDERCUTS at the AH for live undercut & LIFO status.", 0.58, 0.64, 0.72, true)
                 end
                 GameTooltip:Show()
             end)
@@ -1150,7 +1696,9 @@ local function refreshOrders(p)
             p._rows[i] = r
         end
         r:SetSize(rowW, 30)
-        styleBox(r, COLORS.bg, COLORS.border)
+        local rowBorder = (st and st.code == "UNDERCUT") and COLORS.crimson
+            or ((st and st.code == "SHARED") and COLORS.amber or COLORS.border)
+        styleBox(r, COLORS.bg, rowBorder)
         r:ClearAllPoints()
         r:SetPoint("TOPLEFT", 0, -(i - 1) * 32)
         r._ico:SetTexture(o.icon)
@@ -1159,23 +1707,21 @@ local function refreshOrders(p)
             or (o.priceKind == "bid" and "Bid total: " or "Saved total?: ")
         r._price:SetText(totalLabel .. (rankedOrder.value and AM.Core.FormatGold(rankedOrder.value) or "?"))
 
-        local mktMin = AM.Core.GetBestKnownPrice(o.itemID)
-        local unit = type(o.unitPrice) == "number" and o.unitPrice > 0 and o.unitPrice < math.huge and o.unitPrice or nil
-        if not unit or o.priceKind ~= "buyout" then mktMin = nil end
         r._orderData = o
-        r._mktMin = mktMin
-        if not unit or o.priceKind ~= "buyout" then
+        r._evalStatus = st
+        r._mktMin = st and st.mktMin or nil
+        if not st or st.code == "PRICE_UNKNOWN" or st.code == "UNSCANNED" then
             r._status:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-            r._status:SetText("PRICE ?")
-        elseif mktMin and mktMin < unit then
+            r._status:SetText(st and st.label or "UNSCANNED")
+        elseif st.code == "UNDERCUT" then
             r._status:SetTextColor(COLORS.crimson[1], COLORS.crimson[2], COLORS.crimson[3], 1)
-            r._status:SetText("UNDERCUT (" .. AM.Core.FormatGold(mktMin, true) .. ")")
-        elseif mktMin then
-            r._status:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
-            r._status:SetText("TOP")
+            r._status:SetText(st.label)
+        elseif st.code == "SHARED" or st.code == "BAIT" then
+            r._status:SetTextColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1)
+            r._status:SetText(st.label)
         else
-            r._status:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-            r._status:SetText("UNSCANNED")
+            r._status:SetTextColor(COLORS.emerald[1], COLORS.emerald[2], COLORS.emerald[3], 1)
+            r._status:SetText(st.label)
         end
 
         local canCancel = ahOpen and (o.char == curChar) and o.auctionID

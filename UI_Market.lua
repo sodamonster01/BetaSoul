@@ -29,6 +29,76 @@ local deSnipeCacheKey = nil
 local deMatPicker = nil
 local marketPanel = nil            -- set in buildMarketTab (lets module-level helpers reach p._wlScroll)
 
+local function buildMarketChartBar(main, baro, p)
+    local bar = CreateFrame("Frame", nil, main)
+    bar:SetHeight(22)
+    bar:SetPoint("TOPLEFT", baro, "BOTTOMLEFT", 0, -4)
+    bar:SetPoint("TOPRIGHT", baro, "BOTTOMRIGHT", 0, -4)
+
+    local modeDefs = {
+        { key = "PRICE", label = "PRICE", w = 48, title = "Price & Volume Chart",
+          lines = { "Shows historical cheapest AH price, typical median band, and listed supply over time.", "Personal Avg Cost, Breakeven (+5% cut), and Buy/Sell fills appear automatically when you trade." } },
+        { key = "TIDES", label = "TIDES", w = 48, title = "2D Tides Heatmap (Day x Time of Day)",
+          lines = { "Maps median prices across all 7 days of the week and 4 daily time blocks.", "Green boxes = cheapest times to BUY. Gold boxes = priciest times to SELL." } },
+        { key = "DEPTH", label = "DEPTH", w = 52, title = "Order Book Depth & Wall Buyout Calculator",
+          lines = { "Shows the live top-10 AH price ladder and calculates exact gold outlay, average buy, breakeven (+5% cut), and net profit for scooping up to any price wall.", "Click any tier row inside the chart to test a different buyout level!" } },
+    }
+    p._chartModeBtns = {}
+    local prevM = nil
+    for _, md in ipairs(modeDefs) do
+        local b = makeButton(bar, md.label, md.w, 20, function()
+            state.marketChartMode = md.key
+            UI.Refresh()
+        end)
+        if not prevM then
+            b:SetPoint("LEFT", bar, "LEFT", 0, 0)
+        else
+            b:SetPoint("LEFT", prevM, "RIGHT", 3, 0)
+        end
+        b._label:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
+        UI.AttachTooltip(b, { title = md.title, lines = md.lines }, "ANCHOR_TOP")
+        p._chartModeBtns[md.key] = b
+        prevM = b
+    end
+
+    -- Sector Index pills (shown only when viewing the Market Index)
+    local secRow = CreateFrame("Frame", nil, bar)
+    secRow:SetHeight(20)
+    secRow:SetPoint("LEFT", p._chartModeBtns["TIDES"], "RIGHT", 8, 0)
+    secRow:SetPoint("RIGHT", bar, "RIGHT", 0, 0)
+    secRow:Hide()
+    p._sectorRow = secRow
+    p._sectorBtns = {}
+    local secWidths = { ALL = 50, ORE = 34, HERB = 44, CLOTH = 42, LEATHER = 54, STASH = 44 }
+    local prevS = nil
+    local defs = (AM.Stats and AM.Stats.SECTOR_DEFS) or {}
+    for _, sd in ipairs(defs) do
+        local sb = makeButton(secRow, sd.label, secWidths[sd.key] or 46, 20, function()
+            state.marketSectorKey = sd.key
+            UI.Refresh()
+        end)
+        if not prevS then
+            sb:SetPoint("LEFT", secRow, "LEFT", 0, 0)
+        else
+            sb:SetPoint("LEFT", prevS, "RIGHT", 3, 0)
+        end
+        sb._label:SetFont(STANDARD_TEXT_FONT, 8, "")
+        UI.AttachTooltip(sb, { title = sd.title, lines = { sd.desc, "Base 100 = initial baseline. Above 100 = prices rose; below 100 = prices dipped." } }, "ANCHOR_TOP")
+        p._sectorBtns[sd.key] = sb
+        prevS = sb
+    end
+
+    local hint = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("RIGHT", bar, "RIGHT", -2, 0)
+    hint:SetJustifyH("RIGHT")
+    hint:SetWordWrap(false)
+    hint:SetFont(STANDARD_TEXT_FONT, 9, "")
+    hint:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+    p._chartBarHint = hint
+    p._chartBar = bar
+    return bar
+end
+
 StaticPopupDialogs["AZMET_REMOVE_CHART_POINT"] = {
     text = "Remove this chart sample?\n\n%s\n\nOnly this item's history is changed. The chart and basket recalculate; the separate full-scan cache is kept.",
     button1 = "Remove",
@@ -1039,7 +1109,7 @@ local function buildMarketTab(parent)
         { "Typical Price Range", "Low (P10) = cheapest 10% of scans.\nTypical = middle price (Median).\nHigh (P90) = top 10% of scans." },
         { "Market Depth", "Mid Book = price of the middle listed unit on the AH.\nNear Floor = units priced within +5% of the cheapest listing.\nDepth = how active this item's market is." },
         { "Supply & Price Swing", "Compares current listed quantity to typical supply.\nPrice Swing measures how wide normal prices bounce (IQR / Typical)." },
-        { "Best Time to Trade", "Peak = local 6-hour block with highest average prices (best to sell).\nDip = cheapest 6-hour block (best to buy).\nNeeds >= 2 scans in 2+ time blocks to calibrate." },
+        { "Best Time to Trade", "Peak = local 6-hour block with highest median prices (best to sell).\nDip = cheapest 6-hour block (best to buy).\nSwitch the chart to TIDES for the full 7-day x 4-block heatmap." },
     }
     for i = 1, 4 do
         local c = CreateFrame("Frame", nil, strip, "BackdropTemplate")
@@ -1086,8 +1156,10 @@ local function buildMarketTab(parent)
     strip:SetScript("OnSizeChanged", layoutCards)
     layoutCards()
 
+    local chartBar = buildMarketChartBar(main, baro, p)
+
     local chart = AM.Chart.Create(main)
-    chart:SetPoint("TOPLEFT", baro, "BOTTOMLEFT", 0, -8)
+    chart:SetPoint("TOPLEFT", chartBar, "BOTTOMLEFT", 0, -4)
     chart:SetPoint("BOTTOMRIGHT", strip, "TOPRIGHT", 0, 8)
     p._chart = chart
     chart:SetPointRemoveHandler(function(sample)
@@ -2088,16 +2160,62 @@ local function refreshMarket(p)
     end
 
     local isIndex = (state.selectedKey == AM.INDEX_KEY)
-    local hist = AM.Core.GetHistory(state.selectedKey)
+    local sectorKey = state.marketSectorKey or "ALL"
+    local hist
+    if isIndex and AM.Stats and AM.Stats.BuildSectorIndexHistory then
+        hist = AM.Stats.BuildSectorIndexHistory(sectorKey)
+    else
+        hist = AM.Core.GetHistory(state.selectedKey)
+    end
     local an = AM.Stats.Analyze(hist, horizon, minSamples)
     p._lastAnalysis = an
+
+    local chartMode = state.marketChartMode or "PRICE"
+    if isIndex and chartMode == "DEPTH" then chartMode = "PRICE" end
+    if p._chartModeBtns then
+        for k, b in pairs(p._chartModeBtns) do
+            if k == "DEPTH" then
+                b:SetShown(not isIndex)
+            else
+                b:Show()
+            end
+            b:SetActive(k == chartMode)
+        end
+    end
+    if p._sectorRow then
+        p._sectorRow:SetShown(isIndex)
+        if isIndex and p._sectorBtns then
+            for k, sb in pairs(p._sectorBtns) do
+                sb:SetActive(k == sectorKey)
+            end
+        end
+    end
+    if p._chartBarHint then
+        if isIndex then
+            p._chartBarHint:SetText("")
+        elseif chartMode == "TIDES" then
+            p._chartBarHint:SetText("|cff64748b2D Median Heatmap (hover boxes)|r")
+        elseif chartMode == "DEPTH" then
+            p._chartBarHint:SetText("|cff38bdf8Wall Buyout Calc (click any tier)|r")
+        elseif an.horizonFallback and horizon > 0 then
+            p._chartBarHint:SetText("|cfff59e0bShowing all-time (0 scans in window)|r")
+        else
+            p._chartBarHint:SetText("")
+        end
+    end
 
     if isIndex then
         p._selectedItemName = nil
         if p._itemIconHit then p._itemIconHit._tooltipItemID = nil end
         p._itemIcon:SetTexture(133784)
-        p._itemTitle:SetText("Gathering Basket Index (Base 100)")
-        p._itemSub:SetText(an.current and string.format("Index: %.1f  ·  %d composite points  ·  Trimmed equal-weight watchlist", an.current, an.nTotal) or "Track items & scan AH to build your basket index")
+        local sDef = (AM.Stats and AM.Stats.GetSectorDef) and AM.Stats.GetSectorDef(sectorKey) or nil
+        p._itemTitle:SetText(sDef and sDef.title or "Gathering Basket Index (Base 100)")
+        local latestPt = hist and hist[#hist]
+        local cCount = latestPt and latestPt.constituents or nil
+        local cTag = (cCount and cCount > 0) and string.format("  ·  %d items", cCount) or ""
+        p._itemSub:SetText(an.current
+            and string.format("Index: %.1f  ·  %d points%s  ·  %s", an.current, an.nTotal, cTag, sDef and sDef.desc or "Trimmed equal-weight")
+            or ("Run FULL AH or scan items to build " .. (sDef and sDef.title or "this index")))
         if p._alertBtn then p._alertBtn:Hide() end
         if p._findBtn then p._findBtn:Hide() end
         if p._alertPop then p._alertPop:Hide() end
@@ -2226,7 +2344,15 @@ local function refreshMarket(p)
     end
     p._cards[4]._val:SetText(table.concat(tideLines, "\n"))
 
-    p._chart:SetData(an, isIndex)
+    if chartMode == "TIDES" and AM.Stats and AM.Stats.BuildTidesHeatmap then
+        p._chart:SetTides(AM.Stats.BuildTidesHeatmap(hist, isIndex))
+    elseif chartMode == "DEPTH" and (not isIndex) and AM.Stats and AM.Stats.GetDepthProfile then
+        p._chart:SetDepth(AM.Stats.GetDepthProfile(state.selectedKey))
+    else
+        local tradeOv = (not isIndex and AM.Ledger and AM.Ledger.GetItemTradeOverlay)
+            and AM.Ledger.GetItemTradeOverlay(state.selectedKey, p._selectedItemName) or nil
+        p._chart:SetData(an, isIndex, tradeOv)
+    end
 end
 
 

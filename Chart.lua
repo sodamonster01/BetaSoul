@@ -30,6 +30,322 @@ local function makePool(factory)
     return pool
 end
 
+-- Module-scope renderer: 2D Weekday x Time-of-Day Median Price Heatmap ("TIDES")
+local function renderTidesHeatmap(f, w, h, texPool, labelPool, emptyText)
+    local tides = f._tides
+    if not tides or (tides.totalSamples or 0) == 0 or not tides.overallMed then
+        emptyText:SetText("NO HISTORY FOR TIDES HEATMAP YET\nScan this item across a few days and play sessions\nto map the cheapest buy windows vs priciest sell spikes.")
+        emptyText:Show()
+        return
+    end
+    emptyText:Hide()
+
+    -- Top summary line (plain-English best buy & best sell windows)
+    local sumParts = {}
+    if tides.bestBuy then
+        local bb = tides.bestBuy
+        table.insert(sumParts, string.format("|cff34d399Cheapest (Buy): %s %s (%+.0f%%)|r", bb.wdLabel, bb.todLabel, bb.deltaPct or 0))
+    end
+    if tides.bestSell then
+        local bs = tides.bestSell
+        table.insert(sumParts, string.format("|cfff59e0bPriciest (Sell): %s %s (%+.0f%%)|r", bs.wdLabel, bs.todLabel, bs.deltaPct or 0))
+    end
+    if #sumParts == 0 then
+        table.insert(sumParts, "|cff94a3b8Collecting time-of-day history...|r")
+    end
+    table.insert(sumParts, string.format("|cff64748b(%d scans · hover boxes)|r", tides.totalSamples or 0))
+    local hdr = labelPool:Acquire()
+    hdr:ClearAllPoints()
+    hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -5)
+    hdr:SetPoint("RIGHT", f, "RIGHT", -12, 0)
+    hdr:SetJustifyH("LEFT")
+    hdr:SetText(table.concat(sumParts, "   "))
+
+    local leftPad = 62
+    local rightPad = 14
+    local topPad = 38
+    local bottomPad = 24
+    local gridW = math.max(80, w - leftPad - rightPad)
+    local gridH = math.max(60, h - topPad - bottomPad)
+    local gap = 3
+    local cellW = (gridW - gap * 6) / 7
+    local cellH = (gridH - gap * 3) / 4
+
+    -- Column headers (Sun..Sat)
+    for wd = 1, 7 do
+        local cx = leftPad + (wd - 1) * (cellW + gap) + cellW * 0.5
+        local cl = labelPool:Acquire()
+        cl:ClearAllPoints()
+        cl:SetPoint("BOTTOM", f, "TOPLEFT", cx, -(topPad - 4))
+        cl:SetTextColor(0.72, 0.80, 0.90, 1)
+        cl:SetText(tides.weekdays[wd])
+    end
+
+    -- 4 rows ordered top-to-bottom: Prime (4), Aftn (3), Morn (2), Night (1)
+    local rects = {}
+    for rowIdx = 1, 4 do
+        local tod = 5 - rowIdx
+        local yTop = h - topPad - (rowIdx - 1) * (cellH + gap)
+        local yBot = yTop - cellH
+        local yMid = (yTop + yBot) * 0.5
+
+        local rl = labelPool:Acquire()
+        rl:ClearAllPoints()
+        rl:SetPoint("RIGHT", f, "BOTTOMLEFT", leftPad - 6, yMid)
+        rl:SetJustifyH("RIGHT")
+        rl:SetTextColor(0.68, 0.76, 0.86, 1)
+        rl:SetText(tides.tods[tod] .. "\n|cff64748b" .. (tides.todHours and tides.todHours[tod] or "") .. "|r")
+
+        for wd = 1, 7 do
+            local cell = tides.cells[wd] and tides.cells[wd][tod]
+            local x0 = leftPad + (wd - 1) * (cellW + gap)
+            local isBestBuy = (tides.bestBuy and cell == tides.bestBuy)
+            local isBestSell = (tides.bestSell and cell == tides.bestSell)
+
+            if isBestBuy or isBestSell then
+                local outline = texPool:Acquire()
+                outline:ClearAllPoints()
+                if isBestBuy then
+                    outline:SetColorTexture(0.20, 0.88, 0.58, 0.95)
+                else
+                    outline:SetColorTexture(0.96, 0.68, 0.10, 0.95)
+                end
+                outline:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x0 - 1, yBot - 1)
+                outline:SetSize(cellW + 2, cellH + 2)
+            end
+
+            local bg = texPool:Acquire()
+            bg:ClearAllPoints()
+            local r, g, b, a = 0.08, 0.11, 0.16, 0.65
+            local txtR, txtG, txtB = 0.36, 0.44, 0.54
+            if cell and cell.n > 0 and cell.deltaPct ~= nil then
+                local d = cell.deltaPct
+                if d <= -12 then
+                    r, g, b, a = 0.07, 0.38, 0.28, 0.92
+                    txtR, txtG, txtB = 0.36, 1.00, 0.72
+                elseif d <= -4 then
+                    r, g, b, a = 0.08, 0.25, 0.26, 0.88
+                    txtR, txtG, txtB = 0.45, 0.92, 0.82
+                elseif d >= 12 then
+                    r, g, b, a = 0.44, 0.24, 0.05, 0.92
+                    txtR, txtG, txtB = 1.00, 0.80, 0.28
+                elseif d >= 4 then
+                    r, g, b, a = 0.28, 0.18, 0.07, 0.88
+                    txtR, txtG, txtB = 0.96, 0.74, 0.36
+                else
+                    r, g, b, a = 0.13, 0.18, 0.26, 0.85
+                    txtR, txtG, txtB = 0.78, 0.84, 0.92
+                end
+            end
+            bg:SetColorTexture(r, g, b, a)
+            bg:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x0, yBot)
+            bg:SetSize(cellW, cellH)
+
+            local valLbl = labelPool:Acquire()
+            valLbl:ClearAllPoints()
+            valLbl:SetPoint("CENTER", f, "BOTTOMLEFT", x0 + cellW * 0.5, yMid)
+            valLbl:SetJustifyH("CENTER")
+            valLbl:SetTextColor(txtR, txtG, txtB, 1)
+            if cell and cell.n > 0 and cell.deltaPct ~= nil then
+                if cellH >= 32 then
+                    valLbl:SetText(string.format("%+.0f%%\n|cff7c8da1n=%d|r", cell.deltaPct, cell.n))
+                else
+                    valLbl:SetText(string.format("%+.0f%%", cell.deltaPct))
+                end
+            else
+                valLbl:SetText("--")
+            end
+
+            table.insert(rects, {
+                x0 = x0,
+                x1 = x0 + cellW,
+                y0 = yBot,
+                y1 = yTop,
+                cx = x0 + cellW * 0.5,
+                cy = yMid,
+                kind = "TIDES_CELL",
+                cell = cell,
+                overallMed = tides.overallMed,
+                isIndex = tides.isIndex,
+            })
+        end
+    end
+    f._hitRects = rects
+
+    -- Bottom color key
+    local leg = labelPool:Acquire()
+    leg:ClearAllPoints()
+    leg:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", leftPad, 6)
+    leg:SetText("|cff34d399[Green] Cheaper than typical (Buy Window)|r   |cff94a3b8[Slate] Normal|r   |cfff59e0b[Gold] Pricier than typical (Sell Window)|r")
+end
+
+-- Module-scope renderer: Order Book Depth Ladder & Interactive "Buyout to Wall" Calculator ("DEPTH")
+local function renderDepthBook(f, w, h, texPool, labelPool, emptyText)
+    local depth = f._depth
+    if not depth or type(depth.tiers) ~= "table" or #depth.tiers == 0 then
+        emptyText:SetText("NO LIVE ORDER BOOK DEPTH YET\nVisit the Auction House and click SCAN AH or FULL AH\nto load the live price ladder and Wall Buyout calculator.")
+        emptyText:Show()
+        return
+    end
+    emptyText:Hide()
+
+    local tiers = depth.tiers
+    local n = #tiers
+    local focusIdx = f._depthSelectedIdx
+    if not focusIdx or focusIdx < 1 or focusIdx > n then
+        focusIdx = depth.defaultFocus or 1
+        f._depthSelectedIdx = focusIdx
+    end
+    local sel = tiers[focusIdx]
+
+    -- Top interactive Buyout-to-Wall Calculator banner (2 plain-English lines)
+    local bannerBg = texPool:Acquire()
+    bannerBg:ClearAllPoints()
+    bannerBg:SetColorTexture(0.06, 0.10, 0.16, 0.94)
+    bannerBg:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -6)
+    bannerBg:SetSize(math.max(100, w - 16), 34)
+
+    local line1 = labelPool:Acquire()
+    line1:ClearAllPoints()
+    line1:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -9)
+    line1:SetPoint("RIGHT", f, "RIGHT", -14, 0)
+    line1:SetJustifyH("LEFT")
+    line1:SetText(string.format(
+        "|cff38bdf8BUYOUT CALC (Tier 1..%d):|r Buy |cffe2e8f0%sx|r · Spend |cfff59e0b%s|r · Avg |cffc084fc%s|r · Breakeven (+5%%) |cff34d399%s|r",
+        focusIdx,
+        AM.Core.FormatQty(sel.cumQty),
+        AM.Core.FormatGold(sel.cumCost, true),
+        AM.Core.FormatGold(sel.avgBuy, true),
+        AM.Core.FormatGold(sel.breakeven, true)
+    ))
+
+    local line2 = labelPool:Acquire()
+    line2:ClearAllPoints()
+    line2:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -23)
+    line2:SetPoint("RIGHT", f, "RIGHT", -14, 0)
+    line2:SetJustifyH("LEFT")
+    if sel.relistPrice and sel.estNetProfit ~= nil then
+        local profCol = (sel.estNetProfit > 0) and "|cff34d399+" or "|cfff87171"
+        line2:SetText(string.format(
+            "Relist 1c under Tier %d (%s): %s%s (%+.1f%% net)|r   |cff64748b(Click any tier row to test a different wall)|r",
+            focusIdx + 1,
+            AM.Core.FormatGold(sel.relistPrice, true),
+            profCol,
+            AM.Core.FormatGold(sel.estNetProfit, true),
+            sel.estRoiPct or 0
+        ))
+    elseif depth.isFallback then
+        line2:SetText("|cfff59e0bBasic scan preview — run SCAN AH or FULL AH to capture the full 10-tier wall ladder.|r")
+    else
+        line2:SetText("|cff94a3b8Top captured tier selected — click a lower tier above it to calculate relisting under a wall.|r")
+    end
+
+    -- Ladder rows
+    local topY = 46
+    local botPad = 20
+    local availH = math.max(40, h - topY - botPad)
+    local rowStep = math.max(16, math.min(25, math.floor(availH / math.max(1, n))))
+    local rowH = math.max(14, rowStep - 3)
+    local priceColW = 74
+    local rightInfoW = 158
+    local barX0 = 12 + priceColW + 6
+    local barMaxW = math.max(50, w - barX0 - rightInfoW - 12)
+    local maxQty = math.max(1, depth.maxTierQty or 1)
+
+    local rects = {}
+    for i = 1, n do
+        local t = tiers[i]
+        local yTop = h - topY - (i - 1) * rowStep
+        local yBot = yTop - rowH
+        local yMid = (yTop + yBot) * 0.5
+        local inScoop = (i <= focusIdx)
+        local isTargetWall = (i == focusIdx + 1)
+
+        -- Row backdrop
+        local rbg = texPool:Acquire()
+        rbg:ClearAllPoints()
+        if isTargetWall then
+            rbg:SetColorTexture(0.22, 0.15, 0.04, 0.55)
+        elseif inScoop then
+            rbg:SetColorTexture(0.06, 0.18, 0.22, 0.52)
+        else
+            rbg:SetColorTexture(0.06, 0.09, 0.13, 0.45)
+        end
+        rbg:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, yBot)
+        rbg:SetSize(math.max(60, w - 20), rowH)
+
+        -- Price label on left
+        local pLbl = labelPool:Acquire()
+        pLbl:ClearAllPoints()
+        pLbl:SetPoint("RIGHT", f, "BOTTOMLEFT", 12 + priceColW, yMid)
+        pLbl:SetJustifyH("RIGHT")
+        if isTargetWall then
+            pLbl:SetTextColor(0.96, 0.72, 0.14, 1)
+        elseif inScoop then
+            pLbl:SetTextColor(0.32, 0.86, 1.00, 1)
+        else
+            pLbl:SetTextColor(0.70, 0.78, 0.88, 1)
+        end
+        pLbl:SetText(AM.Core.FormatGold(t.price, true))
+
+        -- Horizontal supply bar
+        local bw = math.max(4, (t.qty / maxQty) * barMaxW)
+        local bar = texPool:Acquire()
+        bar:ClearAllPoints()
+        if isTargetWall then
+            bar:SetColorTexture(0.96, 0.62, 0.04, 0.85)
+        elseif inScoop then
+            bar:SetColorTexture(0.20, 0.76, 0.68, 0.82)
+        elseif t.isWall then
+            bar:SetColorTexture(0.85, 0.54, 0.12, 0.65)
+        else
+            bar:SetColorTexture(0.28, 0.46, 0.66, 0.65)
+        end
+        bar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", barX0, yBot + 2)
+        bar:SetSize(bw, math.max(8, rowH - 4))
+
+        -- Tier qty label right on/beside bar
+        local qLbl = labelPool:Acquire()
+        qLbl:ClearAllPoints()
+        qLbl:SetPoint("LEFT", f, "BOTTOMLEFT", barX0 + bw + 5, yMid)
+        qLbl:SetTextColor(0.88, 0.93, 0.98, 1)
+        local tag = isTargetWall and " |cfff59e0b[RELIST UNDER]|r" or (t.isWall and " |cfff59e0b[WALL]|r" or "")
+        qLbl:SetText("x" .. AM.Core.FormatQty(t.qty) .. tag)
+
+        -- Right cumulative readout
+        local rLbl = labelPool:Acquire()
+        rLbl:ClearAllPoints()
+        rLbl:SetPoint("RIGHT", f, "BOTTOMLEFT", w - 14, yMid)
+        rLbl:SetJustifyH("RIGHT")
+        rLbl:SetTextColor(0.58, 0.68, 0.78, 1)
+        rLbl:SetText(string.format("Cum %s · %s", AM.Core.FormatQty(t.cumQty), AM.Core.FormatGold(t.cumCost, true)))
+
+        table.insert(rects, {
+            x0 = 10,
+            x1 = w - 10,
+            y0 = yBot,
+            y1 = yTop,
+            cx = barX0 + bw,
+            cy = yMid,
+            kind = "DEPTH_TIER",
+            tier = t,
+            depth = depth,
+        })
+    end
+    f._hitRects = rects
+
+    -- Bottom legend
+    local ageMin = math.floor((depth.scanAge or 0) / 60)
+    local ageTxt = (ageMin < 1) and "just now" or (ageMin < 60 and (ageMin .. "m ago") or string.format("%dh %dm ago", math.floor(ageMin / 60), ageMin % 60))
+    local foot = labelPool:Acquire()
+    foot:ClearAllPoints()
+    foot:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 5)
+    foot:SetText(string.format(
+        "|cff34d399[Teal] Buyout Scoop|r   |cfff59e0b[Gold] Relist Wall|r   |cff64748bShowing top %d tiers (%s of %s listed · scanned %s)|r",
+        n, AM.Core.FormatQty(depth.ladderQty), AM.Core.FormatQty(depth.totalQty), ageTxt
+    ))
+end
+
 function Chart.Create(parent)
     local f = CreateFrame("Frame", nil, parent, "BackdropTemplate")
     f:SetBackdrop({
@@ -74,7 +390,7 @@ function Chart.Create(parent)
     emptyText:SetTextColor(0.45, 0.54, 0.64, 1)
     emptyText:Hide()
 
-    -- Hover crosshair + floating telemetry readout
+    -- Hover crosshair + floating price readout
     local crossV = f:CreateLine(nil, "OVERLAY")
     crossV:SetThickness(1)
     crossV:SetColorTexture(0.96, 0.62, 0.04, 0.55)
@@ -103,11 +419,16 @@ function Chart.Create(parent)
     tipText:SetTextColor(0.88, 0.93, 0.98, 1)
 
     f._points = {}
+    f._hitRects = {}
     f._analysis = nil
     f._isIndex = false
     f._cashflow = nil
     f._networth = nil
     f._liquidity = nil
+    f._tides = nil
+    f._depth = nil
+    f._depthSelectedIdx = nil
+    f._depthItemID = nil
 
     local function clearAll()
         gridPool:ReleaseAll()
@@ -119,15 +440,44 @@ function Chart.Create(parent)
         crossDot:Hide()
         tip:Hide()
         f._points = {}
+        f._hitRects = {}
         f._lastHoverBest = nil
     end
 
-    function f:SetData(analysis, isIndex)
+    function f:SetData(analysis, isIndex, tradeOverlay)
         f._cashflow = nil
         f._networth = nil
         f._liquidity = nil
+        f._tides = nil
+        f._depth = nil
         f._analysis = analysis
         f._isIndex = isIndex and true or false
+        f._tradeOverlay = (not isIndex) and tradeOverlay or nil
+        f:Redraw()
+    end
+
+    function f:SetTides(tidesData)
+        f._cashflow = nil
+        f._networth = nil
+        f._liquidity = nil
+        f._analysis = nil
+        f._depth = nil
+        f._tides = tidesData
+        f:Redraw()
+    end
+
+    function f:SetDepth(depthData)
+        f._cashflow = nil
+        f._networth = nil
+        f._liquidity = nil
+        f._analysis = nil
+        f._tides = nil
+        local newID = depthData and depthData.itemID or nil
+        if newID ~= f._depthItemID then
+            f._depthItemID = newID
+            f._depthSelectedIdx = depthData and depthData.defaultFocus or nil
+        end
+        f._depth = depthData
         f:Redraw()
     end
 
@@ -139,6 +489,8 @@ function Chart.Create(parent)
         f._analysis = nil
         f._networth = nil
         f._liquidity = nil
+        f._tides = nil
+        f._depth = nil
         f._cashflow = buckets
         f:Redraw()
     end
@@ -147,6 +499,8 @@ function Chart.Create(parent)
         f._analysis = nil
         f._cashflow = nil
         f._liquidity = nil
+        f._tides = nil
+        f._depth = nil
         f._networth = points
         f._networthHorizon = horizonLabel
         f:Redraw()
@@ -156,6 +510,8 @@ function Chart.Create(parent)
         f._analysis = nil
         f._cashflow = nil
         f._networth = nil
+        f._tides = nil
+        f._depth = nil
         f._liquidity = points
         f._liquidityHorizon = horizonLabel
         f:Redraw()
@@ -166,6 +522,16 @@ function Chart.Create(parent)
         local w = f:GetWidth()
         local h = f:GetHeight()
         if not w or w < 120 or not h or h < 80 then return end
+
+        if f._tides ~= nil then
+            renderTidesHeatmap(f, w, h, texPool, labelPool, emptyText)
+            return
+        end
+
+        if f._depth ~= nil then
+            renderDepthBook(f, w, h, texPool, labelPool, emptyText)
+            return
+        end
 
         if f._liquidity then
             local raw = f._liquidity
@@ -531,26 +897,46 @@ function Chart.Create(parent)
         local plotX1 = w - PAD_RIGHT
         local plotW = math.max(10, plotX1 - plotX0)
 
-        local volH = f._isIndex and 0 or math.floor((h - PAD_TOP - PAD_BOTTOM) * VOL_RATIO)
-        local volGap = f._isIndex and 0 or 8
-        local priceY0 = PAD_BOTTOM + volH + volGap
-        local priceY1 = h - PAD_TOP
-        local priceH = math.max(20, priceY1 - priceY0)
-
         -- Determine Y bounds (include p10/p90 and all sample prices with 8% headroom)
         local minP, maxP = math.huge, -math.huge
-        local maxQ = 1
+        local maxQ = 0
+        local hasAuctionsVol = false
         for i = 1, #samples do
             local s = samples[i]
             if s.min and s.min > 0 then
                 if s.min < minP then minP = s.min end
                 if s.min > maxP then maxP = s.min end
             end
-            if s.qty and s.qty > maxQ then maxQ = s.qty end
+            if s.auctions and s.auctions > 0 then hasAuctionsVol = true end
+            local qv = s.auctions or s.qty or 0
+            if qv > maxQ then maxQ = qv end
         end
+        local showVol = (not f._isIndex) or (hasAuctionsVol or (maxQ > 0 and samples[1] and samples[1].constituents ~= nil))
+        if maxQ < 1 then maxQ = 1 end
+
+        local volH = showVol and math.floor((h - PAD_TOP - PAD_BOTTOM) * VOL_RATIO) or 0
+        local volGap = showVol and 8 or 0
+        local priceY0 = PAD_BOTTOM + volH + volGap
+        local priceY1 = h - PAD_TOP
+        local priceH = math.max(20, priceY1 - priceY0)
         if analysis.p10 and analysis.p10 < minP then minP = analysis.p10 end
         if analysis.p90 and analysis.p90 > maxP then maxP = analysis.p90 end
         if minP == math.huge then return end
+
+        -- Gently include personal Avg Cost / Breakeven inside Y bounds if within reasonable 0.4x..2.4x scale
+        local ov = f._tradeOverlay
+        if ov and not f._isIndex then
+            local refLow = minP * 0.40
+            local refHigh = maxP * 2.40
+            if ov.avgCost and ov.avgCost >= refLow and ov.avgCost <= refHigh then
+                if ov.avgCost < minP then minP = ov.avgCost end
+                if ov.avgCost > maxP then maxP = ov.avgCost end
+            end
+            if ov.breakeven and ov.breakeven >= refLow and ov.breakeven <= refHigh then
+                if ov.breakeven < minP then minP = ov.breakeven end
+                if ov.breakeven > maxP then maxP = ov.breakeven end
+            end
+        end
 
         local span = maxP - minP
         if span <= 0 then
@@ -611,7 +997,8 @@ function Chart.Create(parent)
             vlbl:ClearAllPoints()
             vlbl:SetPoint("LEFT", f, "BOTTOMLEFT", plotX1 + 6, PAD_BOTTOM + volH * 0.5)
             vlbl:SetTextColor(0.42, 0.54, 0.68, 0.9)
-            vlbl:SetText("VOL " .. AM.Core.FormatQty(maxQ))
+            local vPrefix = (f._isIndex and hasAuctionsVol) and "AH " or (f._isIndex and "SUP " or "VOL ")
+            vlbl:SetText(vPrefix .. AM.Core.FormatQty(maxQ))
         end
 
         -- 2. Shaded P10-P90 uncertainty band & P25-P75 IQR band (when >= 3 samples)
@@ -648,13 +1035,36 @@ function Chart.Create(parent)
             ml:SetEndPoint("BOTTOMLEFT", f, plotX1, yMed)
         end
 
-        -- 4. Supply volume histogram bars (lower sub-panel)
+        -- 3b. Personal Avg Cost (violet) & Breakeven +5% (emerald) reference lines
+        local ovDrawnCost, ovDrawnFill = false, false
+        if ov and not f._isIndex then
+            if ov.avgCost and ov.avgCost >= minP and ov.avgCost <= maxP then
+                local yCost = mapY(ov.avgCost)
+                local cl = linePool:Acquire()
+                cl:SetThickness(1.3)
+                cl:SetColorTexture(0.75, 0.52, 0.99, 0.85)
+                cl:SetStartPoint("BOTTOMLEFT", f, plotX0, yCost)
+                cl:SetEndPoint("BOTTOMLEFT", f, plotX1, yCost)
+                ovDrawnCost = true
+            end
+            if ov.breakeven and ov.breakeven >= minP and ov.breakeven <= maxP and ov.breakeven ~= ov.avgCost then
+                local yBe = mapY(ov.breakeven)
+                local bl = linePool:Acquire()
+                bl:SetThickness(1.0)
+                bl:SetColorTexture(0.20, 0.83, 0.60, 0.55)
+                bl:SetStartPoint("BOTTOMLEFT", f, plotX0, yBe)
+                bl:SetEndPoint("BOTTOMLEFT", f, plotX1, yBe)
+            end
+        end
+
+        -- 4. Supply / Realm AH volume histogram bars (lower sub-panel)
         if volH > 0 then
             local barW = math.max(2, math.min(10, (plotW / math.max(1, n)) * 0.65))
             for i = 1, n do
                 local s = samples[i]
                 local x = mapX(i, s.t)
-                local bh = math.max(1, ((s.qty or 0) / maxQ) * (volH - 3))
+                local qv = s.auctions or s.qty or 0
+                local bh = math.max(1, (qv / maxQ) * (volH - 3))
                 local bar = texPool:Acquire()
                 bar:ClearAllPoints()
                 bar:SetColorTexture(0.26, 0.48, 0.68, 0.55)
@@ -695,6 +1105,26 @@ function Chart.Create(parent)
         end
         f._points = pts
 
+        -- 5b. Personal BUY (cyan) & SALE (emerald) fill markers along the price wave
+        if ov and not f._isIndex and type(ov.fills) == "table" and n >= 2 and tMax > tMin then
+            for _, fl in ipairs(ov.fills) do
+                if fl.t >= tMin and fl.t <= tMax and fl.unit and fl.unit >= minP and fl.unit <= maxP then
+                    local fx = plotX0 + ((fl.t - tMin) / (tMax - tMin)) * plotW
+                    local fy = mapY(fl.unit)
+                    local fd = dotPool:Acquire()
+                    fd:ClearAllPoints()
+                    fd:SetSize(8, 8)
+                    if fl.kind == "BUY" then
+                        fd:SetColorTexture(0.13, 0.83, 0.93, 1.0)
+                    else
+                        fd:SetColorTexture(0.20, 0.83, 0.60, 1.0)
+                    end
+                    fd:SetPoint("CENTER", f, "BOTTOMLEFT", fx, fy)
+                    ovDrawnFill = true
+                end
+            end
+        end
+
         -- 6. X-axis date/time labels (deduplicated; uses HH:MM on same day, MM/DD HHh on <= 52h micro-trend views)
         local xIndices = (n == 1) and { 1 } or ((n == 2) and { 1, 2 } or { 1, math.floor((n + 1) / 2), n })
         local spanSec = (n > 1) and (pts[n].sample.t - pts[1].sample.t) or 0
@@ -723,12 +1153,21 @@ function Chart.Create(parent)
             end
         end
 
-        -- Chart legend in top-left
+        -- Chart legend in top-left (plain-English labels, zero cryptic abbreviations)
         local leg = labelPool:Acquire()
         leg:ClearAllPoints()
         leg:SetPoint("TOPLEFT", f, "TOPLEFT", plotX0 + 4, -4)
         leg:SetTextColor(0.58, 0.70, 0.82, 0.9)
-        leg:SetText("|cff38bdf8— Cheapest AH|r   |cfff59e0b— Typical|r   |cff64a8cc[=] Normal Range|r")
+        local legTxt = f._isIndex
+            and "|cff38bdf8— Index|r   |cfff59e0b— Typical|r   |cff64a8cc[=] Range|r"
+            or "|cff38bdf8— Cheapest AH|r   |cfff59e0b— Typical|r   |cff64a8cc[=] Range|r"
+        if ovDrawnCost then
+            legTxt = legTxt .. "   |cffc084fc— Avg Cost|r   |cff34d399— Breakeven (+5%)|r"
+        end
+        if ovDrawnFill then
+            legTxt = legTxt .. "   |cff22d3ee[Buy]|r |cff34d399[Sell]|r"
+        end
+        leg:SetText(legTxt)
     end
 
     -- Hover crosshair snapping to nearest point (zero CPU when mouse is outside chart; zero GC on stationary point)
@@ -759,8 +1198,97 @@ function Chart.Create(parent)
         return best
     end
 
+    local function rectUnderCursor(self)
+        if not self._hitRects or #self._hitRects == 0 then return nil end
+        local scale = self:GetEffectiveScale()
+        local cx, cy = GetCursorPosition()
+        local left, bottom = self:GetLeft(), self:GetBottom()
+        if not left or not bottom then return nil end
+        local x, y = cx / scale - left, cy / scale - bottom
+        for i = 1, #self._hitRects do
+            local r = self._hitRects[i]
+            if x >= r.x0 and x <= r.x1 and y >= r.y0 and y <= r.y1 then
+                return r
+            end
+        end
+        return nil
+    end
+
     local function onChartHoverUpdate(self)
-        if not self:IsMouseOver() or #self._points == 0 then
+        if not self:IsMouseOver() then
+            hideCrosshair()
+            return
+        end
+
+        -- Hit-rect hover path for TIDES heatmap cells & DEPTH ladder rows
+        if self._hitRects and #self._hitRects > 0 then
+            local hr = rectUnderCursor(self)
+            if not hr then
+                hideCrosshair()
+                return
+            end
+            if hr == self._lastHoverBest and tip:IsShown() then return end
+            self._lastHoverBest = hr
+            crossV:Hide()
+            crossDot:Hide()
+
+            local lines
+            if hr.kind == "TIDES_CELL" then
+                local c = hr.cell
+                lines = {
+                    string.format("|cfff59e0b%s · %s (%s)|r", c.wdLabel, c.todLabel, c.hours or ""),
+                }
+                if c.n > 0 and c.median then
+                    local pTxt = hr.isIndex and string.format("%.1f", c.median) or AM.Core.FormatGold(c.median)
+                    local dCol = (c.deltaPct <= -4) and "|cff34d399" or ((c.deltaPct >= 4) and "|cfff59e0b" or "|cffe2e8f0")
+                    table.insert(lines, string.format("Typical Price: %s%s (%+.1f%% vs overall)|r", dCol, pTxt, c.deltaPct or 0))
+                    table.insert(lines, string.format("Samples: %d scan%s", c.n, c.n == 1 and "" or "s"))
+                    if c.deltaPct <= -6 then
+                        table.insert(lines, "|cff34d399Good Buy Window — usually cheaper than normal.|r")
+                    elseif c.deltaPct >= 6 then
+                        table.insert(lines, "|cfff59e0bGood Sell Window — usually pricier than normal.|r")
+                    else
+                        table.insert(lines, "|cff94a3b8Near normal realm price.|r")
+                    end
+                else
+                    table.insert(lines, "|cff64748bNo scans recorded in this time slot yet.|r")
+                end
+            elseif hr.kind == "DEPTH_TIER" then
+                local t = hr.tier
+                lines = {
+                    string.format("|cfff59e0bTier %d — %s|r  (x%s at this price)", t.idx, AM.Core.FormatGold(t.price), AM.Core.FormatQty(t.qty)),
+                    string.format("Buy Tiers 1..%d: |cff38bdf8%sx|r (%.0f%% of book)", t.idx, AM.Core.FormatQty(t.cumQty), t.pctOfBook or 0),
+                    "Total Gold Outlay: |cfff59e0b" .. AM.Core.FormatGold(t.cumCost) .. "|r",
+                    string.format("Avg Buy: |cffc084fc%s|r  ·  Breakeven (+5%%): |cff34d399%s|r", AM.Core.FormatGold(t.avgBuy), AM.Core.FormatGold(t.breakeven)),
+                }
+                if t.relistPrice and t.estNetProfit ~= nil then
+                    local pc = (t.estNetProfit > 0) and "|cff34d399+" or "|cfff87171"
+                    table.insert(lines, string.format("Relist under Tier %d (%s): %s%s (%+.1f%% net)|r",
+                        t.idx + 1, AM.Core.FormatGold(t.relistPrice), pc, AM.Core.FormatGold(t.estNetProfit), t.estRoiPct or 0))
+                end
+                table.insert(lines, "|cff64748bClick this row to pin it in the calculator above.|r")
+            end
+
+            if lines then
+                local h = self:GetHeight()
+                tipText:SetText(table.concat(lines, "\n"))
+                local tw = math.max(150, tipText:GetStringWidth() + 16)
+                local th = tipText:GetStringHeight() + 12
+                tip:SetSize(tw, th)
+                tip:ClearAllPoints()
+                local anchorX = (hr.kind == "TIDES_CELL") and hr.x1 or math.min(self:GetWidth() - tw - 16, hr.cx + 12)
+                local placeRight = (hr.x1 + tw + 12) < self:GetWidth()
+                if hr.kind == "TIDES_CELL" and not placeRight then
+                    tip:SetPoint("RIGHT", self, "BOTTOMLEFT", hr.x0 - 8, math.min(h - th * 0.6 - 6, math.max(th * 0.6 + 6, hr.cy)))
+                else
+                    tip:SetPoint("LEFT", self, "BOTTOMLEFT", math.max(8, anchorX + 6), math.min(h - th * 0.6 - 6, math.max(th * 0.6 + 6, hr.cy)))
+                end
+                tip:Show()
+            end
+            return
+        end
+
+        if #self._points == 0 then
             hideCrosshair()
             return
         end
@@ -843,7 +1371,13 @@ function Chart.Create(parent)
                 "|cfff59e0b" .. AM.Core.FormatTimeShort(s.t) .. "|r",
                 (self._isIndex and ("Index: |cff38bdf8" .. string.format("%.1f", s.min) .. "|r" .. deltaStr) or ("Cheapest: |cff38bdf8" .. AM.Core.FormatGold(s.min) .. "|r" .. deltaStr)),
             }
-            if not self._isIndex then
+            if self._isIndex then
+                if s.auctions and s.auctions > 0 then
+                    table.insert(lines, "Total Realm AH Listings: |cff38bdf8" .. AM.Core.FormatQty(s.auctions) .. "|r")
+                elseif (s.qty or 0) > 0 and (s.constituents or 0) > 0 then
+                    table.insert(lines, string.format("Sector Listed Units: %s (%d items)", AM.Core.FormatQty(s.qty), s.constituents))
+                end
+            else
                 if s.med and s.med ~= s.min then
                     table.insert(lines, "Mid Book: " .. AM.Core.FormatGold(s.med))
                 end
@@ -880,9 +1414,18 @@ function Chart.Create(parent)
     end)
 
     f:SetScript("OnMouseUp", function(self, button)
+        if button == "LeftButton" and self._depth ~= nil then
+            local hr = rectUnderCursor(self)
+            if hr and hr.kind == "DEPTH_TIER" and hr.tier then
+                self._depthSelectedIdx = hr.tier.idx
+                self:Redraw()
+            end
+            return
+        end
         if button ~= "RightButton" or not self._pointRemoveHandler or not AM.settings
             or AM.settings.chartPointDelete ~= true or self._isIndex
-            or self._cashflow or self._networth or self._liquidity then return end
+            or self._cashflow or self._networth or self._liquidity
+            or self._tides ~= nil or self._depth ~= nil then return end
         local point = pointUnderCursor(self)
         if point and point.sample then self._pointRemoveHandler(point.sample) end
     end)

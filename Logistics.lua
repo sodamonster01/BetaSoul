@@ -351,8 +351,90 @@ Logistics.GetOwnProductionProfessions = getOwnProductionProfessions
 Logistics.IsOwnProfMat = isOwnProfMat
 
 -- =========================================================================
--- 3. BANK-ALT MAIL LOOT QUEUE (Non-Soulbound AH-Worthy Items)
+-- 3. MULTI-ALT MAIL ROUTING MATRIX & LOOT QUEUE (Non-Soulbound AH Items)
 -- =========================================================================
+Logistics.MAIL_ROUTES = {
+    { key = "ALL",     short = "BANK",  label = "Bank Alt",  desc = "All AH-worthy loot (default Bank Alt)" },
+    { key = "ORE",     short = "ORE",   label = "Ore Alt",   desc = "Ore, Bars, Stone & Gems (Miner / BS alt)" },
+    { key = "HERB",    short = "HERB",  label = "Herb Alt",  desc = "Herbs (Alchemist alt)" },
+    { key = "CLOTH",   short = "CLOTH", label = "Cloth Alt", desc = "Cloth & Bolts (Tailor alt)" },
+    { key = "LEATHER", short = "LW",    label = "LW Alt",    desc = "Leather, Hides & Scales (Leatherworker alt)" },
+    { key = "ENCHANT", short = "ENCH",  label = "Ench Alt",  desc = "Enchanting mats & DE-worthy BoE greens/blues (Enchanter alt)" },
+}
+
+local MAIL_ROUTE_ALIAS = {
+    all = "ALL", bank = "ALL", bankalt = "ALL",
+    ore = "ORE", metal = "ORE", mining = "ORE", bars = "ORE",
+    herb = "HERB", herbs = "HERB", alch = "HERB", alchemy = "HERB",
+    cloth = "CLOTH", tailor = "CLOTH",
+    leather = "LEATHER", lw = "LEATHER", skins = "LEATHER", hides = "LEATHER",
+    enchant = "ENCHANT", ench = "ENCHANT", de = "ENCHANT", disenchant = "ENCHANT",
+}
+
+function Logistics.NormalizeMailRoute(raw)
+    if type(raw) ~= "string" then return "ALL" end
+    return MAIL_ROUTE_ALIAS[raw:lower():match("^%s*(.-)%s*$") or ""] or "ALL"
+end
+
+function Logistics.GetMailRouteDef(routeKey)
+    local rk = Logistics.NormalizeMailRoute(routeKey)
+    for _, d in ipairs(Logistics.MAIL_ROUTES) do
+        if d.key == rk then return d end
+    end
+    return Logistics.MAIL_ROUTES[1]
+end
+
+function Logistics.GetMailRouteRecipient(routeKey)
+    local rk = Logistics.NormalizeMailRoute(routeKey)
+    if not AM.settings then return "" end
+    if rk == "ALL" then
+        return AM.settings.bankAlt or ""
+    end
+    local mr = AM.settings.mailRoutes
+    if type(mr) == "table" and type(mr[rk]) == "string" and mr[rk] ~= "" then
+        return mr[rk]
+    end
+    return AM.settings.bankAlt or ""
+end
+
+function Logistics.SetMailRouteRecipient(routeKey, altName)
+    if not AM.settings then AM.settings = {} end
+    local rk = Logistics.NormalizeMailRoute(routeKey)
+    local clean = type(altName) == "string" and (altName:match("^%s*(.-)%s*$") or "") or ""
+    if clean:lower() == "clear" or clean:lower() == "none" then clean = "" end
+    if rk == "ALL" then
+        AM.settings.bankAlt = clean
+        return rk, clean
+    end
+    if type(AM.settings.mailRoutes) ~= "table" then AM.settings.mailRoutes = {} end
+    AM.settings.mailRoutes[rk] = (clean ~= "") and clean or nil
+    return rk, clean
+end
+
+function Logistics.ClassifyMailRoute(itemID, quality, classID, subClassID)
+    if not itemID then return "ALL" end
+    if classID == nil or subClassID == nil then
+        classID, subClassID = getItemClassInfo(itemID)
+    end
+    if AM.Stats and type(AM.Stats.DE_MAT_NAMES) == "table" and AM.Stats.DE_MAT_NAMES[itemID] then
+        return "ENCHANT"
+    end
+    if classID == 7 then
+        if subClassID == 7 or subClassID == 4 then return "ORE"
+        elseif subClassID == 9 then return "HERB"
+        elseif subClassID == 5 then return "CLOTH"
+        elseif subClassID == 6 then return "LEATHER"
+        elseif subClassID == 12 then return "ENCHANT"
+        end
+    elseif (classID == 2 or classID == 4) and (quality == 2 or quality == 3) then
+        local de = AM.Stats and AM.Stats.GetDisenchantValue and AM.Stats.GetDisenchantValue(itemID) or nil
+        if de and de.bestAction == "DE" then
+            return "ENCHANT"
+        end
+    end
+    return "ALL"
+end
+
 local function mailItemClass(itemID)
     local classID, subClassID = getItemClassInfo(itemID)
     if type(classID) ~= "number" or type(subClassID) ~= "number"
@@ -362,7 +444,9 @@ local function mailItemClass(itemID)
 end
 
 -- Returns (list, skippedProfCount, profNames, skippedUnknownCount).
-function Logistics.GetMailLootItems()
+-- Optional routeKey ("ALL"|"ORE"|"HERB"|"CLOTH"|"LEATHER"|"ENCHANT") filters to that mail destination.
+function Logistics.GetMailLootItems(routeKey)
+    local wantRoute = Logistics.NormalizeMailRoute(routeKey or "ALL")
     local list = {}
     local activeProfs, profNames = getOwnProductionProfessions()
     local skippedProf, skippedUnknown = 0, 0
@@ -387,6 +471,7 @@ function Logistics.GetMailLootItems()
                         sellPrice = sellPrice or 0
                         quality = quality or 1
                         if quality >= 1 then
+                            local itemRoute = Logistics.ClassifyMailRoute(itemID, quality, classID, subClassID)
                             local ahMin = AM.Core.GetBestKnownPrice(itemID)
                             local isVendorFloor = false
                             if ahMin and ahMin > 0 and sellPrice > 0 then
@@ -395,17 +480,21 @@ function Logistics.GetMailLootItems()
                                     isVendorFloor = true
                                 end
                             end
-                            if not isVendorFloor then
-                                if keepProf and isOwnProfMat(itemID, activeProfs) then
-                                    skippedProf = skippedProf + 1
-                                else
-                                    table.insert(list, {
-                                        bag = bag,
-                                        slot = slot,
-                                        id = itemID,
-                                        name = name or ("Item #" .. itemID),
-                                        qty = (cinfo and cinfo.stackCount) or 1,
-                                    })
+                            -- DE-worthy greens routed to ENCHANT are still worth mailing even if AH is at vendor floor
+                            if (not isVendorFloor) or (wantRoute == "ENCHANT" and itemRoute == "ENCHANT") then
+                                if wantRoute == "ALL" or itemRoute == wantRoute then
+                                    if wantRoute == "ALL" and keepProf and isOwnProfMat(itemID, activeProfs) then
+                                        skippedProf = skippedProf + 1
+                                    else
+                                        table.insert(list, {
+                                            bag = bag,
+                                            slot = slot,
+                                            id = itemID,
+                                            name = name or ("Item #" .. itemID),
+                                            qty = (cinfo and cinfo.stackCount) or 1,
+                                            route = itemRoute,
+                                        })
+                                    end
                                 end
                             end
                         end
@@ -744,14 +833,15 @@ local function ensureMerchantButton()
 end
 
 -- =========================================================================
--- 6. BANK-ALT MAIL DUMPER (Docked on SendMailFrame)
+-- 6. MULTI-ALT MAIL ROUTER & BANK-ALT DUMPER (Docked on SendMailFrame)
 -- =========================================================================
 local mailBar = nil
-local MAILBAR_W = 286
+local mailActiveRoute = "ALL"
+local MAILBAR_W = 334
 local MAIL_PROFBTN_W = 62
 local MAIL_PROFBTN_GAP = 4
 
--- Re-anchor the Bank Alt label so it truncates before the leftmost button instead of overlapping
+-- Re-anchor the Alt label so it truncates before the leftmost button instead of overlapping
 local function layoutMailBar(showProf)
     local bar = mailBar
     if not bar or bar._profShown == showProf then return end
@@ -763,7 +853,7 @@ local function layoutMailBar(showProf)
         bar:SetWidth(MAILBAR_W)
         bar._profBtn:Hide()
     end
-    local leftmost = showProf and bar._profBtn or bar._setBtn
+    local leftmost = showProf and bar._profBtn or (bar._routeBtn or bar._setBtn)
     bar._altLbl:ClearAllPoints()
     bar._altLbl:SetPoint("LEFT", bar, "LEFT", 8, 0)
     bar._altLbl:SetPoint("RIGHT", leftmost, "LEFT", -4, 0)
@@ -775,16 +865,24 @@ local function updateMailBar()
         mailBar:Hide()
         return
     end
-    local alt = (AM.settings and AM.settings.bankAlt) or ""
+    local rDef = Logistics.GetMailRouteDef(mailActiveRoute)
+    local alt = Logistics.GetMailRouteRecipient(mailActiveRoute)
     if alt ~= "" then
-        mailBar._altLbl:SetText("Bank Alt: |cff38bdf8" .. alt .. "|r")
+        mailBar._altLbl:SetText(rDef.short .. ": |cff38bdf8" .. alt .. "|r")
     else
-        mailBar._altLbl:SetText("Bank Alt: |cfff59e0b(not set)|r")
+        mailBar._altLbl:SetText(rDef.short .. ": |cfff59e0b(not set)|r")
     end
-    local items, skipped, profNames, unknown = Logistics.GetMailLootItems()
-    mailBar._loadBtn._label:SetText(string.format("Load AH Loot (%d)%s", #items, unknown > 0 and "*" or ""))
+    if mailBar._routeBtn then
+        mailBar._routeBtn._label:SetText(rDef.short)
+        local isSpec = (mailActiveRoute ~= "ALL")
+        mailBar._routeBtn:SetBackdropBorderColor(isSpec and COLORS.amber[1] or COLORS.border[1], isSpec and COLORS.amber[2] or COLORS.border[2], isSpec and COLORS.amber[3] or COLORS.border[3], 1)
+        mailBar._routeBtn._label:SetTextColor(isSpec and COLORS.amber[1] or COLORS.text[1], isSpec and COLORS.amber[2] or COLORS.text[2], isSpec and COLORS.amber[3] or COLORS.text[3], 1)
+    end
+    local items, skipped, profNames, unknown = Logistics.GetMailLootItems(mailActiveRoute)
+    local loadPrefix = (mailActiveRoute == "ALL") and "Load AH Loot" or ("Load " .. rDef.short)
+    mailBar._loadBtn._label:SetText(string.format("%s (%d)%s", loadPrefix, #items, unknown > 0 and "*" or ""))
 
-    local hasProfs = type(profNames) == "table" and #profNames > 0
+    local hasProfs = (mailActiveRoute == "ALL") and type(profNames) == "table" and #profNames > 0
     layoutMailBar(hasProfs)
     if hasProfs then
         local pb = mailBar._profBtn
@@ -888,7 +986,7 @@ local function ensureMailBar()
         bar._loadBtn = loadBtn
 
         local setBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
-        setBtn:SetSize(38, 20)
+        setBtn:SetSize(34, 20)
         setBtn:SetPoint("RIGHT", loadBtn, "LEFT", -4, 0)
         styleBox(setBtn, COLORS.panel, COLORS.border)
         local sTxt = setBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -898,10 +996,46 @@ local function ensureMailBar()
         sTxt:SetText("Set")
         bar._setBtn = setBtn
 
+        local routeBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
+        routeBtn:SetSize(44, 20)
+        routeBtn:SetPoint("RIGHT", setBtn, "LEFT", -4, 0)
+        styleBox(routeBtn, COLORS.panel, COLORS.border)
+        local rTxt = routeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rTxt:SetPoint("CENTER", 0, 0)
+        rTxt:SetFont(STANDARD_TEXT_FONT, 8, "OUTLINE")
+        rTxt:SetText("BANK")
+        routeBtn._label = rTxt
+        routeBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Multi-Alt Mail Routing Matrix", 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("Click to cycle specialty routes (BANK -> ORE -> HERB -> CLOTH -> LW -> ENCH).", 0.85, 0.90, 0.95, true)
+            for _, d in ipairs(Logistics.MAIL_ROUTES) do
+                local dest = Logistics.GetMailRouteRecipient(d.key)
+                GameTooltip:AddDoubleLine("  " .. d.short .. " (" .. d.label .. ")", dest ~= "" and dest or "(unset)", 0.75, 0.82, 0.90, dest ~= "" and 0.20 or 0.58, dest ~= "" and 0.83 or 0.64, dest ~= "" and 0.60 or 0.72)
+            end
+            GameTooltip:AddLine("Type an alt's name in To: and click Set, or use /am route <cat> <AltName>.", 0.52, 0.62, 0.72, true)
+            GameTooltip:Show()
+        end)
+        routeBtn:SetScript("OnLeave", mailTooltip_OnLeave)
+        routeBtn:SetScript("OnClick", function()
+            local idx = 1
+            for i, d in ipairs(Logistics.MAIL_ROUTES) do
+                if d.key == mailActiveRoute then idx = i; break end
+            end
+            local nxt = Logistics.MAIL_ROUTES[(idx % #Logistics.MAIL_ROUTES) + 1]
+            mailActiveRoute = nxt.key
+            local dest = Logistics.GetMailRouteRecipient(mailActiveRoute)
+            if dest ~= "" and SendMailNameEditBox then
+                SendMailNameEditBox:SetText(dest)
+            end
+            updateMailBar()
+        end)
+        bar._routeBtn = routeBtn
+
         -- Own-profession-mats toggle (shown only on characters with a primary production profession)
         local profBtn = CreateFrame("Button", nil, bar, "BackdropTemplate")
         profBtn:SetSize(MAIL_PROFBTN_W, 20)
-        profBtn:SetPoint("RIGHT", setBtn, "LEFT", -MAIL_PROFBTN_GAP, 0)
+        profBtn:SetPoint("RIGHT", routeBtn, "LEFT", -MAIL_PROFBTN_GAP, 0)
         styleBox(profBtn, COLORS.panel, COLORS.border)
         local pTxt = profBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         pTxt:SetPoint("CENTER", 0, 0)
@@ -914,38 +1048,41 @@ local function ensureMailBar()
         bar._profBtn = profBtn
 
         setBtn:SetScript("OnEnter", function(self)
+            local rDef = Logistics.GetMailRouteDef(mailActiveRoute)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:AddLine("Save Bank Alt Name", 0.22, 0.74, 0.97)
-            GameTooltip:AddLine("Saves the name currently typed in the 'To:' box.", 0.85, 0.90, 0.95)
-            GameTooltip:AddLine("Or run: /am bankalt YourBankAltName", 0.58, 0.64, 0.72)
+            GameTooltip:AddLine("Save Recipient for " .. rDef.label, 0.22, 0.74, 0.97)
+            GameTooltip:AddLine("Saves the name currently typed in the 'To:' box for the active route (" .. rDef.short .. ").", 0.85, 0.90, 0.95, true)
+            GameTooltip:AddLine("Or run: /am route " .. rDef.short:lower() .. " AltName", 0.58, 0.64, 0.72)
             GameTooltip:Show()
         end)
         setBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
         setBtn:SetScript("OnClick", function()
             local typed = SendMailNameEditBox and SendMailNameEditBox:GetText() or ""
             typed = typed:match("^%s*(.-)%s*$") or ""
-            if typed ~= "" and AM.settings then
-                AM.settings.bankAlt = typed
-                print("|cff38bdf8[Azeroth Meteorology]|r Saved Bank Alt: " .. typed)
+            if typed ~= "" then
+                local rk = Logistics.SetMailRouteRecipient(mailActiveRoute, typed)
+                local rDef = Logistics.GetMailRouteDef(rk)
+                print("|cff38bdf8[Azeroth Meteorology]|r Saved " .. rDef.label .. " (" .. rDef.short .. "): " .. typed)
                 updateMailBar()
             else
-                print("|cff38bdf8[Azeroth Meteorology]|r Type your bank alt's name in the 'To:' box first, then click Set.")
+                print("|cff38bdf8[Azeroth Meteorology]|r Type an alt's name in the 'To:' box first, then click Set.")
             end
         end)
 
         loadBtn:SetScript("OnEnter", mailLoadBtn_OnEnter)
         loadBtn:SetScript("OnLeave", mailTooltip_OnLeave)
         loadBtn:SetScript("OnClick", function()
-            local alt = (AM.settings and AM.settings.bankAlt) or ""
+            local rDef = Logistics.GetMailRouteDef(mailActiveRoute)
+            local alt = Logistics.GetMailRouteRecipient(mailActiveRoute)
             if alt ~= "" and SendMailNameEditBox then
                 local cur = SendMailNameEditBox:GetText() or ""
-                if cur == "" then SendMailNameEditBox:SetText(alt) end
+                if cur == "" or mailActiveRoute ~= "ALL" then SendMailNameEditBox:SetText(alt) end
             end
             if SendMailSubjectEditBox then
                 local sub = SendMailSubjectEditBox:GetText() or ""
-                if sub == "" then SendMailSubjectEditBox:SetText("AM Loot") end
+                if sub == "" then SendMailSubjectEditBox:SetText("AM " .. rDef.short) end
             end
-            local items, _, _, unknown = Logistics.GetMailLootItems()
+            local items, _, _, unknown = Logistics.GetMailLootItems(mailActiveRoute)
             if unknown > 0 then
                 print(string.format("|cff38bdf8[Azeroth Meteorology]|r Skipped %d stack(s): item classification unavailable. Try again after item data loads.", unknown))
             end

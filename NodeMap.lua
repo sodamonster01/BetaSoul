@@ -17,13 +17,20 @@ local nodeMapHooked = false
 local nodePreviewPins = nil
 local nodeHeatOverlay = nil
 local nodeHeatTiles = {}
+local nodeLoopOverlay = nil
+local nodeLoopLines = {}
 
 local HEAT_GRID = 20
 local HEAT_TILE_LEVEL = 2480        -- below node pins (2505) so gathering pins stay clickable
+local LOOP_LINE_LEVEL = 2495        -- above heat tiles, below node pins
 local HEAT_SCALE_FLOOR = 50000      -- 5g/hr floor so low-level starter patches never glow red
 
 local function isFarmHeatOn()
     return not (AM.db and AM.db.showFarmHeat == false)
+end
+
+local function isFarmLoopOn()
+    return AM.db and AM.db.showFarmLoop == true
 end
 
 -- Breaker: World Map Node Pins master switch (pins + continent badges + AM NODES toolbar).
@@ -122,9 +129,36 @@ local function hideNodeTooltip()
     GameTooltip:Hide()
 end
 
--- Shared (module-level) Farm Heatmap handlers: zero per-refresh closures
+-- Shared (module-level) Farm Heatmap & Loop handlers: zero per-refresh closures
 local function onHeatToggleClick()
     NodeMap.ToggleFarmHeat()
+end
+
+local function onLoopToggleClick()
+    NodeMap.ToggleFarmLoop()
+end
+
+local function onLoopToggleEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Optimal Gathering Loop (3.0 Route Optimizer)", 0.22, 0.74, 0.97)
+    GameTooltip:AddLine("Connects your recorded Ore/Herb/Fish spots into the shortest non-crossing circular loop.", 0.85, 0.90, 0.95, true)
+    local viewedMapID = WorldMapFrame and WorldMapFrame.GetMapID and WorldMapFrame:GetMapID() or nil
+    local mode = (AM.settings and AM.settings.nodeMapMode) or "ALL"
+    if viewedMapID and AM.RouteOptimizer and AM.RouteOptimizer.ComputeZoneLoop then
+        local lp = AM.RouteOptimizer.ComputeZoneLoop(viewedMapID, mode == "OFF" and "ALL" or mode)
+        if lp then
+            GameTooltip:AddDoubleLine("This Zone Loop:", string.format("%d spots · ~%s / lap", lp.nodeCount, AM.Core.FormatGold(lp.estLapValue, true)),
+                0.75, 0.82, 0.90, 0.20, 0.83, 0.60)
+            if lp.pvpDanger and lp.pvpDanger.recentSightings > 0 then
+                GameTooltip:AddDoubleLine("Vigilance PvP Alert:", string.format("%d hostile sighting(s) in last 2h", lp.pvpDanger.recentSightings),
+                    0.75, 0.82, 0.90, 0.96, 0.36, 0.36)
+            end
+        else
+            GameTooltip:AddLine("Mine/pick at least 3 spots in this zone to build a loop.", 0.58, 0.64, 0.72, true)
+        end
+    end
+    GameTooltip:AddLine(isFarmLoopOn() and "Click to hide route lines (/am loop)." or "Click to draw route lines (/am loop).", 0.22, 0.74, 0.97)
+    GameTooltip:Show()
 end
 
 local function onHeatToggleEnter(self)
@@ -212,10 +246,18 @@ local function ensureNodeMapFrames()
         nodeHeatOverlay = hov
     end
 
+    if not nodeLoopOverlay then
+        local lov = CreateFrame("Frame", "AzMetFarmLoopOverlay", canvas)
+        lov:SetAllPoints(canvas)
+        lov:SetFrameLevel(LOOP_LINE_LEVEL)
+        lov:EnableMouse(false)
+        nodeLoopOverlay = lov
+    end
+
     if not nodeMapToolbar then
         local host = WorldMapFrame.ScrollContainer or WorldMapFrame
         local bar = CreateFrame("Frame", "AzMetNodeMapToolbar", host, "BackdropTemplate")
-        bar:SetSize(424, 24)
+        bar:SetSize(468, 24)
         bar:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -10, 10)
         bar:SetFrameStrata("HIGH")
         bar:SetFrameLevel(200)
@@ -270,6 +312,22 @@ local function ensureNodeMapFrames()
         hb:SetScript("OnLeave", hideNodeTooltip)
         bar._heatBtn = hb
         prev = hb
+
+        -- Independent Optimal Farm Loop toggle
+        local lb = CreateFrame("Button", nil, bar, "BackdropTemplate")
+        lb:SetSize(38, 16)
+        lb:SetPoint("LEFT", prev, "RIGHT", 4, 0)
+        styleNodeBox(lb, { 0.075, 0.106, 0.149, 0.95 }, { 0.130, 0.195, 0.275, 1 })
+        local lfs = lb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lfs:SetPoint("CENTER")
+        lfs:SetFont(STANDARD_TEXT_FONT, 8, "")
+        lfs:SetText("LOOP")
+        lb._label = lfs
+        lb:SetScript("OnClick", onLoopToggleClick)
+        lb:SetScript("OnEnter", onLoopToggleEnter)
+        lb:SetScript("OnLeave", hideNodeTooltip)
+        bar._loopBtn = lb
+        prev = lb
 
         local stat = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         stat:SetPoint("LEFT", prev, "RIGHT", 6, 0)
@@ -445,6 +503,53 @@ function NodeMap.ToggleFarmHeat()
     return AM.db.showFarmHeat
 end
 
+function NodeMap.ToggleFarmLoop()
+    if not AM.db then return false end
+    AM.db.showFarmLoop = not isFarmLoopOn()
+    NodeMap.Refresh()
+    return AM.db.showFarmLoop
+end
+
+local function renderFarmLoop(mode)
+    for _, ln in ipairs(nodeLoopLines) do ln:Hide() end
+    if not nodeLoopOverlay then return end
+    if not isFarmLoopOn() or mode == "OFF" or not (AM.RouteOptimizer and AM.RouteOptimizer.ComputeZoneLoop) then
+        nodeLoopOverlay:Hide()
+        return
+    end
+    local canvas = WorldMapFrame:GetCanvas()
+    local cw = canvas and canvas:GetWidth() or 0
+    local ch = canvas and canvas:GetHeight() or 0
+    local viewedMapID = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID() or nil
+    if cw <= 10 or ch <= 10 or not viewedMapID then
+        nodeLoopOverlay:Hide()
+        return
+    end
+    local lp = AM.RouteOptimizer.ComputeZoneLoop(viewedMapID, mode or "ALL")
+    if not lp or type(lp.orderedPins) ~= "table" or #lp.orderedPins < 3 then
+        nodeLoopOverlay:Hide()
+        return
+    end
+    nodeLoopOverlay:SetFrameLevel(LOOP_LINE_LEVEL)
+    nodeLoopOverlay:Show()
+    local pins = lp.orderedPins
+    local n = #pins
+    for i = 1, n do
+        local a = pins[i]
+        local b = pins[(i % n) + 1]
+        local ln = nodeLoopLines[i]
+        if not ln then
+            ln = nodeLoopOverlay:CreateLine(nil, "ARTWORK")
+            ln:SetThickness(2)
+            nodeLoopLines[i] = ln
+        end
+        ln:SetColorTexture(0.22, 0.78, 0.98, 0.72)
+        ln:SetStartPoint("TOPLEFT", nodeLoopOverlay, (a.x or 0.5) * cw, -((a.y or 0.5) * ch))
+        ln:SetEndPoint("TOPLEFT", nodeLoopOverlay, (b.x or 0.5) * cw, -((b.y or 0.5) * ch))
+        ln:Show()
+    end
+end
+
 function NodeMap.Refresh()
     if not AM.region or not WorldMapFrame or not WorldMapFrame:IsShown() then return end
     if not ensureNodeMapFrames() then return end
@@ -455,17 +560,26 @@ function NodeMap.Refresh()
             hOn and { 0.961, 0.620, 0.043, 1 } or { 0.130, 0.195, 0.275, 1 })
         nodeMapToolbar._heatBtn._label:SetTextColor(hOn and 0.96 or 0.88, hOn and 0.62 or 0.92, hOn and 0.04 or 0.96, 1)
     end
+    if nodeMapToolbar and nodeMapToolbar._loopBtn then
+        local lOn = isFarmLoopOn()
+        styleNodeBox(nodeMapToolbar._loopBtn, lOn and { 0.06, 0.22, 0.28, 1 } or { 0.075, 0.106, 0.149, 0.95 },
+            lOn and { 0.220, 0.741, 0.973, 1 } or { 0.130, 0.195, 0.275, 1 })
+        nodeMapToolbar._loopBtn._label:SetTextColor(lOn and 0.22 or 0.88, lOn and 0.74 or 0.92, lOn and 0.97 or 0.96, 1)
+    end
     renderFarmHeat()
 
     if not isNodeMapOn() then
         for _, p in ipairs(nodeMapPins) do p:Hide() end
         for _, b in ipairs(nodeMapBubbles) do b:Hide() end
+        for _, ln in ipairs(nodeLoopLines) do ln:Hide() end
+        if nodeLoopOverlay then nodeLoopOverlay:Hide() end
         if nodeMapOverlay then nodeMapOverlay:Hide() end
         if nodeMapToolbar then nodeMapToolbar:Hide() end
         return
     end
 
     local mode = (AM.settings and AM.settings.nodeMapMode) or "ALL"
+    renderFarmLoop(mode)
     if nodeMapToolbar and nodeMapToolbar._btns then
         for k, b in pairs(nodeMapToolbar._btns) do
             local act = (k == mode)
