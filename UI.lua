@@ -749,7 +749,37 @@ function UI.NavigateToTab(tabKey)
     return true
 end
 
+-- Inspect any itemID directly on the MARKET price chart (used by FLIPS, CRAFT ARB, CASH OUT, LEDGER, BOOMERANGS)
+function UI.InspectItem(itemID, lens)
+    itemID = tonumber(itemID)
+    if not itemID or itemID <= 0 then return false end
+    if InCombatLockdown and InCombatLockdown() then
+        print("|cff38bdf8[Azeroth Meteorology]|r Cannot open terminal during combat.")
+        return false
+    end
+    local f = createMainFrame()
+    if AM.Core and AM.Core.CacheItemMeta then
+        AM.Core.CacheItemMeta(itemID)
+    end
+    state.selectedKey = itemID
+    if lens == "BUY" or lens == "SELL" then
+        state.marketLens = lens
+    end
+    if not UI.IsTabVisible("MARKET") then
+        print("|cff38bdf8[Azeroth Meteorology]|r MARKET tab is hidden in your Modular setup — enable it under Breakers -> Modular Tabs (/am modular).")
+        return false
+    end
+    state.activeTab = "MARKET"
+    f:Show()
+    UI.Refresh()
+    return true
+end
+
 function UI.OpenTab(tabKey)
+    if InCombatLockdown and InCombatLockdown() then
+        print("|cff38bdf8[Azeroth Meteorology]|r Cannot open terminal during combat.")
+        return
+    end
     local f = createMainFrame()
     if tabKey and f._tabs[tabKey] then
         if UI.IsTabVisible(tabKey) then
@@ -763,13 +793,17 @@ function UI.OpenTab(tabKey)
 end
 
 function UI.Toggle()
-    local f = createMainFrame()
-    if f:IsShown() then
-        f:Hide()
-    else
-        f:Show()
-        UI.Refresh()
+    if mainFrame and mainFrame:IsShown() then
+        mainFrame:Hide()
+        return
     end
+    if InCombatLockdown and InCombatLockdown() then
+        print("|cff38bdf8[Azeroth Meteorology]|r Cannot open terminal during combat.")
+        return
+    end
+    local f = createMainFrame()
+    f:Show()
+    UI.Refresh()
 end
 
 -- =========================================================================
@@ -899,7 +933,11 @@ local function ensureMinimapButton()
 
         b:SetScript("OnClick", function(_, button)
             if button == "RightButton" then
-                UI.OpenTab("GEAR")
+                if UI.IsTabVisible("GEAR") then
+                    UI.OpenTab("GEAR")
+                else
+                    UI.Toggle()
+                end
             else
                 UI.Toggle()
             end
@@ -921,6 +959,10 @@ local function ensureMinimapButton()
             self._dragging = false
             self:SetScript("OnUpdate", nil)
         end)
+        b:SetScript("OnHide", function(self)
+            self._dragging = false
+            self:SetScript("OnUpdate", nil)
+        end)
 
         b:SetScript("OnEnter", function(self)
             if self._ring then self._ring:SetVertexColor(COLORS.amber[1], COLORS.amber[2], COLORS.amber[3], 1) end
@@ -937,7 +979,9 @@ local function ensureMinimapButton()
                 end
             end
             GameTooltip:AddLine("Left-Click: Toggle Terminal (/am)", 0.85, 0.90, 0.95)
-            GameTooltip:AddLine("Right-Click: Gear Upgrade Finder", 0.85, 0.90, 0.95)
+            if UI.IsTabVisible("GEAR") then
+                GameTooltip:AddLine("Right-Click: Gear Upgrade Finder", 0.85, 0.90, 0.95)
+            end
             GameTooltip:AddLine("Drag: Move along minimap ring", 0.58, 0.64, 0.72)
             GameTooltip:Show()
         end)
@@ -989,7 +1033,7 @@ AM.Subscribe(function(event)
                     gp._refBtn._label:SetText("New Data")
                     gp._refBtn:SetActive(true)
                 end
-            elseif state.activeTab == "ANALYTICS" or state.activeTab == "ASSETS" or state.activeTab == "SELL" or state.activeTab == "LEDGER" then
+            elseif state.activeTab == "MARKET" or state.activeTab == "ANALYTICS" or state.activeTab == "ASSETS" or state.activeTab == "SELL" or state.activeTab == "LEDGER" or state.activeTab == "ORDERS" or state.activeTab == "KEEPERS" then
                 UI.RequestRefresh()
             end
         end
@@ -1862,6 +1906,10 @@ function UI.RefreshBreakerPanel()
 end
 
 function UI.OpenBreakerPanel(initialPage)
+    if InCombatLockdown and InCombatLockdown() then
+        print("|cff38bdf8[Azeroth Meteorology]|r Cannot open Breaker Panel during combat.")
+        return
+    end
     local p = buildBreakerPanel()
     p:Show()
     p:Raise()
@@ -1873,12 +1921,11 @@ function UI.OpenBreakerPanel(initialPage)
 end
 
 function UI.ToggleBreakerPanel()
-    local p = buildBreakerPanel()
-    if p:IsShown() then
-        p:Hide()
-    else
-        UI.OpenBreakerPanel()
+    if breakerPanel and breakerPanel:IsShown() then
+        breakerPanel:Hide()
+        return
     end
+    UI.OpenBreakerPanel()
 end
 
 -- =========================================================================

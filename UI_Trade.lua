@@ -660,6 +660,23 @@ local function buildKeepersTab(parent)
     end
     eb:SetScript("OnEnterPressed", doAddLock)
     eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    eb:SetScript("OnReceiveDrag", function(self)
+        if GetCursorInfo then
+            local kind, _, link = GetCursorInfo()
+            if kind == "item" and link then
+                self:SetText(link)
+                if ClearCursor then ClearCursor() end
+                doAddLock()
+            end
+        end
+    end)
+    if hooksecurefunc and ChatEdit_InsertLink then
+        hooksecurefunc("ChatEdit_InsertLink", function(text)
+            if eb:IsVisible() and eb:HasFocus() and type(text) == "string" and text:find("Hitem:", 1, true) then
+                eb:SetText(text)
+            end
+        end)
+    end
     lockBtn:SetScript("OnClick", doAddLock)
     p._editBox = eb
 

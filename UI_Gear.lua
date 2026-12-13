@@ -53,6 +53,8 @@ local function buildGearTab(parent)
     local charMenu = CreateFrame("Frame", nil, p, "BackdropTemplate")
     charMenu:SetWidth(214)
     charMenu:SetFrameStrata("DIALOG")
+    charMenu:SetClampedToScreen(true)
+    charMenu:EnableMouse(true)
     styleBox(charMenu, COLORS.bg, COLORS.cyan)
     charMenu:Hide()
     charMenu._rows = {}
@@ -263,8 +265,9 @@ local function onGearAlertClick(self)
     state.marketLens = "BUY"
     state.selectedKey = id
     state.openAlertPopupOnRefresh = true
-    state.activeTab = "MARKET"
-    UI.Refresh()
+    if not UI.NavigateToTab("MARKET") then
+        state.openAlertPopupOnRefresh = false
+    end
 end
 
 local function onGearFindClick(self)

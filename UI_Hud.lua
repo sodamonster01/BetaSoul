@@ -143,20 +143,25 @@ local function ensureHudFrame()
             return
         end
         local m = self._metrics
+        local canOpen = function(tabKey)
+            return AM.UI and AM.UI.OpenTab and ((not AM.UI.IsTabVisible) or AM.UI.IsTabVisible(tabKey))
+        end
         if btn == "RightButton" then
-            if m and m.undercutCount > 0 and AM.UI and AM.UI.OpenTab then
+            if m and m.undercutCount > 0 and canOpen("ORDERS") then
                 AM.UI.OpenTab("ORDERS")
-            elseif AM.UI and AM.UI.OpenTab then
+            elseif canOpen("MARKET") then
                 AM.UI.OpenTab("MARKET")
+            elseif AM.UI and AM.UI.Toggle then
+                AM.UI.Toggle()
             end
             return
         end
         if AM.UI and AM.UI.OpenTab then
-            if m and m.farming then
+            if m and m.farming and canOpen("LEDGER") then
                 AM.UI.OpenTab("LEDGER")
-            elseif m and m.undercutCount > 0 then
+            elseif m and m.undercutCount > 0 and canOpen("ORDERS") then
                 AM.UI.OpenTab("ORDERS")
-            elseif m and m.dealCount > 0 then
+            elseif m and m.dealCount > 0 and canOpen("MARKET") then
                 AM.UI.OpenTab("MARKET")
             else
                 AM.UI.Toggle()

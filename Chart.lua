@@ -539,6 +539,7 @@ function Chart.Create(parent)
 
     local tip = CreateFrame("Frame", nil, f, "BackdropTemplate")
     tip:SetFrameStrata("TOOLTIP")
+    tip:SetClampedToScreen(true)
     tip:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8x8",
         edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -1332,7 +1333,7 @@ function Chart.Create(parent)
     -- Hover crosshair snapping to nearest point (zero CPU when mouse is outside chart; zero GC on stationary point)
     local function hideCrosshair()
         f._lastHoverBest = nil
-        if crossV:IsShown() then
+        if crossV:IsShown() or crossDot:IsShown() or tip:IsShown() then
             crossV:Hide()
             crossDot:Hide()
             tip:Hide()

@@ -1,6 +1,6 @@
 local ADDON_NAME, AM = ...
 
-AM.VERSION = "3.1.0"
+AM.VERSION = "3.1.1"
 AM.INDEX_KEY = "MACRO_INDEX"
 AM.COALESCE_WINDOW = 900      -- 15 min: update latest point instead of duplicating rapid AH re-opens
 AM.MAX_HISTORY = 720          -- ~1 year at 2 scans/day per commodity
@@ -62,10 +62,12 @@ function Core.CacheItemMeta(itemID, fallbackName)
         if classID ~= nil then prev.cl = classID end
         if subClassID ~= nil then prev.sc = subClassID end
         if sellPrice ~= nil then prev.sp = sellPrice end
+        prev.t = time()
     elseif type(fallbackName) == "string" and fallbackName ~= "" then
         if type(prev) ~= "table" then prev = {}; cache[itemID] = prev end
         if not prev.n then prev.n = fallbackName end
         if not prev.ic then prev.ic = Core.GetItemIcon(itemID) end
+        if not prev.t then prev.t = time() end
         if not itemLoadRequested[itemID] and C_Item and C_Item.RequestLoadItemDataByID then
             itemLoadRequested[itemID] = true
             pcall(C_Item.RequestLoadItemDataByID, itemID)
@@ -92,6 +94,7 @@ function Core.GetCachedItemBasic(itemID)
             if classID ~= nil then prev.cl = classID end
             if subClassID ~= nil then prev.sc = subClassID end
             if sellPrice ~= nil then prev.sp = sellPrice end
+            prev.t = time()
         end
         return name, quality or 1, sellPrice or 0, icon or Core.GetItemIcon(itemID)
     end
@@ -457,6 +460,20 @@ end
 function Core.FormatDateAxis(ts)
     if not ts then return "" end
     return date("%m/%d", ts)
+end
+
+-- Local calendar midnight bucket (avoids UTC-midnight splitting evening US sessions & off-by-one dates)
+function Core.GetLocalDayBucket(ts)
+    ts = tonumber(ts) or time()
+    if ts <= 0 then return 0 end
+    local ok, d = pcall(date, "*t", ts)
+    if ok and type(d) == "table" and d.year and d.month and d.day then
+        local okT, midnight = pcall(time, { year = d.year, month = d.month, day = d.day, hour = 0, min = 0, sec = 0 })
+        if okT and type(midnight) == "number" and midnight > 0 then
+            return midnight
+        end
+    end
+    return math.floor(ts / 86400) * 86400
 end
 
 -- Watchlist management
@@ -838,7 +855,7 @@ function Core.SetWatchTarget(itemID, value, kind)
         entry.targetPct = p
         entry.targetBuy = nil
         AM.Notify("WATCHLIST_CHANGED", itemID)
-        return true, string.format("Deal alert set: %s <= %.0f%% below typical", entry.name or ("Item #" .. itemID), p)
+        return true, string.format("Deal alert set: %s <= %.0f%% below typical", entry.name or ("Item #" .. itemID), math.abs(p))
     end
     if kind == "CLEAR" or (not value) or value <= 0 then
         entry.targetBuy = nil
@@ -932,7 +949,7 @@ function Core.RecordSnapshot(itemID, snap, silent)
     snap.t = now
 
     local last = hist[#hist]
-    if last and (now - last.t) < AM.COALESCE_WINDOW then
+    if last and now >= (last.t or 0) and (now - (last.t or 0)) < AM.COALESCE_WINDOW then
         -- Coalesce rapid re-scans into latest point without losing order-book depth
         local lastHasDepth = last.hasDepth or (last.p25 and last.min and last.p25 > last.min) or (last.top5Qty and last.qty and last.top5Qty < last.qty)
         local snapHasDepth = snap.hasDepth or (snap.p25 and snap.min and snap.p25 > snap.min) or (snap.top5Qty and snap.qty and snap.top5Qty < snap.qty)
@@ -1106,32 +1123,42 @@ function Core.CompactStorage(opts)
         end
     end
 
-    -- 3) Prune unreferenced stale itemCache entries (> 60d old)
+    -- 3) Prune unreferenced stale itemCache entries (> 60d old, preserving refs across ALL regions!)
     if type(AM.db.itemCache) == "table" then
         local ref = {}
         for id in pairs(protected) do ref[id] = true end
-        markTableKeys(AM.region.realmLatest)
-        if type(AM.region.realmLatest) == "table" then
-            for id in pairs(AM.region.realmLatest) do if type(id) == "number" then ref[id] = true end end
-        end
-        if type(AM.region.mobLoot) == "table" then
-            for _, m in pairs(AM.region.mobLoot) do
-                if type(m) == "table" and type(m.drops) == "table" then
-                    for id in pairs(m.drops) do ref[id] = true end
+        local allRegions = (type(AM.db.regions) == "table") and AM.db.regions or { AM.region }
+        for _, reg in pairs(allRegions) do
+            if type(reg) == "table" then
+                if type(reg.watchlist) == "table" then
+                    for id in pairs(reg.watchlist) do if type(id) == "number" then ref[id] = true end end
                 end
-            end
-        end
-        if type(AM.region.nodeLoot) == "table" then
-            for _, n in pairs(AM.region.nodeLoot) do
-                if type(n) == "table" and type(n.drops) == "table" then
-                    for id in pairs(n.drops) do ref[id] = true end
+                if type(reg.realmLatest) == "table" then
+                    for id in pairs(reg.realmLatest) do if type(id) == "number" then ref[id] = true end end
+                end
+                if type(reg.history) == "table" then
+                    for id in pairs(reg.history) do if type(id) == "number" then ref[id] = true end end
+                end
+                if type(reg.mobLoot) == "table" then
+                    for _, m in pairs(reg.mobLoot) do
+                        if type(m) == "table" and type(m.drops) == "table" then
+                            for id in pairs(m.drops) do ref[id] = true end
+                        end
+                    end
+                end
+                if type(reg.nodeLoot) == "table" then
+                    for _, n in pairs(reg.nodeLoot) do
+                        if type(n) == "table" and type(n.drops) == "table" then
+                            for id in pairs(n.drops) do ref[id] = true end
+                        end
+                    end
                 end
             end
         end
         for itemID, ci in pairs(AM.db.itemCache) do
             if type(itemID) == "number" and not ref[itemID] then
                 local ct = (type(ci) == "table" and tonumber(ci.t)) or 0
-                if ct > 0 and ct < cacheCutoff then
+                if ct == 0 or ct < cacheCutoff then
                     AM.db.itemCache[itemID] = nil
                     report.cachePruned = report.cachePruned + 1
                 end
@@ -1455,8 +1482,9 @@ SlashCmdList["AZEROTHMETEOROLOGY"] = function(msg)
         if not id then
             print("|cff38bdf8[Azeroth Meteorology]|r Usage: /am target [ItemLink or ID] <price e.g. 1s 20c, 8g, -10%, or clear>")
         else
-            -- Strip item link or leading ID to isolate price text
-            local pricePart = rest:gsub("|c%x+|Hitem:[^|]+|h%[.-%]|h|r", ""):gsub("^%s*%d+%s*", "")
+            -- Strip item link (incl. 12.x |cnIQ... links) OR leading numeric ID without eating the price digits!
+            local stripped, linkHits = rest:gsub("|c[^|]+|Hitem:[^|]+|h%[.-%]|h|r", "")
+            local pricePart = (linkHits and linkHits > 0) and stripped or stripped:gsub("^%s*%d+%s*", "")
             local kind, val = Core.ParseDealTarget(pricePart)
             if not kind then
                 print("|cff38bdf8[Azeroth Meteorology]|r Could not read target. Examples: 8g, 2.5g, 1s 20c, -10%, clear")
@@ -1995,35 +2023,46 @@ local function flushPendingDE()
     end
 end
 
+local function isSecretVal(v)
+    return issecretvalue and issecretvalue(v) or false
+end
+
 local deEvFrame = CreateFrame("Frame")
-deEvFrame:RegisterEvent("UNIT_SPELLCAST_START")
-deEvFrame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
-deEvFrame:RegisterEvent("CHAT_MSG_LOOT")
-deEvFrame:RegisterEvent("UI_ERROR_MESSAGE")
+if deEvFrame.RegisterUnitEvent then
+    pcall(deEvFrame.RegisterUnitEvent, deEvFrame, "UNIT_SPELLCAST_START", "player")
+    pcall(deEvFrame.RegisterUnitEvent, deEvFrame, "UNIT_SPELLCAST_SUCCEEDED", "player")
+else
+    pcall(deEvFrame.RegisterEvent, deEvFrame, "UNIT_SPELLCAST_START")
+    pcall(deEvFrame.RegisterEvent, deEvFrame, "UNIT_SPELLCAST_SUCCEEDED")
+end
+pcall(deEvFrame.RegisterEvent, deEvFrame, "CHAT_MSG_LOOT")
+pcall(deEvFrame.RegisterEvent, deEvFrame, "UI_ERROR_MESSAGE")
 deEvFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     if event == "UI_ERROR_MESSAGE" then
-        local errMsg = (type(arg2) == "string") and arg2 or ((type(arg1) == "string") and arg1 or "")
-        local low = errMsg:lower()
+        local rawErr = (not isSecretVal(arg2) and type(arg2) == "string") and arg2
+            or ((not isSecretVal(arg1) and type(arg1) == "string") and arg1 or "")
+        local low = rawErr:lower()
         if low:find("cannot be disenchanted", 1, true) or low:find("can't be disenchanted", 1, true) then
             if AM.db and type(AM.db.nonDE) == "table" and GameTooltip and GameTooltip.GetItem then
                 local ok, nm, link = pcall(GameTooltip.GetItem, GameTooltip)
-                if ok and (not (issecretvalue and issecretvalue(link))) and type(link) == "string" then
+                if ok and (not isSecretVal(link)) and type(link) == "string" then
                     local iid = tonumber(link:match("item:(%d+)"))
                     if iid and iid > 0 and not AM.db.nonDE[iid] then
                         AM.db.nonDE[iid] = true
-                        print("|cff38bdf8[AzMet DE]|r Marked " .. tostring(nm or ("Item #" .. iid)) .. " as non-disenchantable (hidden from DE Snipe).")
+                        local safeNm = (not isSecretVal(nm) and type(nm) == "string") and nm or ("Item #" .. iid)
+                        print("|cff38bdf8[AzMet DE]|r Marked " .. safeNm .. " as non-disenchantable (hidden from DE Snipe).")
                         AM.Notify("SELL_REFRESH")
                     end
                 end
             end
         end
     elseif event == "UNIT_SPELLCAST_START" then
-        if arg1 == "player" then
-            local sid = tonumber(arg3)
+        if (not isSecretVal(arg1)) and arg1 == "player" then
+            local sid = (not isSecretVal(arg3)) and tonumber(arg3) or nil
             local isDE = (sid == DISENCHANT_SPELL_ID)
             if not isDE and UnitCastingInfo then
                 local ok, sName = pcall(UnitCastingInfo, "player")
-                if ok and sName == "Disenchant" then isDE = true end
+                if ok and (not isSecretVal(sName)) and sName == "Disenchant" then isDE = true end
             end
             if isDE then
                 -- Flush previous chain-cast DE immediately before taking the next bag snapshot
@@ -2034,8 +2073,8 @@ deEvFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             end
         end
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-        if arg1 == "player" then
-            local sid = tonumber(arg3)
+        if (not isSecretVal(arg1)) and arg1 == "player" then
+            local sid = (not isSecretVal(arg3)) and tonumber(arg3) or nil
             if sid == DISENCHANT_SPELL_ID or (pendingDE and pendingDE.started and (GetTime() - pendingDE.t) <= 4.0) then
                 if not pendingDE or pendingDE.flushed then
                     pendingDE = { t = GetTime(), snap = snapshotDisenchantableBags(), looted = {}, started = false, flushed = false, flushScheduled = false }
@@ -2050,7 +2089,7 @@ deEvFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             end
         end
     elseif event == "CHAT_MSG_LOOT" then
-        if pendingDE and (not pendingDE.flushed) and (GetTime() - pendingDE.t) <= 3.0 and type(arg1) == "string" then
+        if pendingDE and (not pendingDE.flushed) and (GetTime() - pendingDE.t) <= 3.0 and (not isSecretVal(arg1)) and type(arg1) == "string" then
             if arg1:find("^You receive loot:") or arg1:find("^You receive item:") then
                 local matID = tonumber(arg1:match("Hitem:(%d+)"))
                 local qty = tonumber(arg1:match("|h|r%s*x(%d+)")) or 1

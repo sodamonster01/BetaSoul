@@ -28,7 +28,7 @@ function Stats.SliceHorizon(samples, horizonDays)
     local cutoff = time() - (horizonDays * 86400)
     local out = {}
     for i = 1, #samples do
-        if samples[i].t >= cutoff then
+        if samples[i] and type(samples[i].t) == "number" and samples[i].t >= cutoff then
             table.insert(out, samples[i])
         end
     end
@@ -193,20 +193,23 @@ function Stats.Analyze(samples, horizonDays, minSamples)
     local allPrices = {}
     for i = 1, #samples do
         local s = samples[i]
-        if s.t and s.min and s.min > 0 then
-            local wd = tonumber(date("%w", s.t)) + 1 -- 1=Sun..7=Sat
+        if s and type(s.t) == "number" and s.t > 0 and s.min and s.min > 0 then
+            local wd = (tonumber(date("%w", s.t)) or 0) + 1 -- 1=Sun..7=Sat
             if not byWday[wd] then
                 byWday[wd] = {}
                 distinctDays = distinctDays + 1
             end
             table.insert(byWday[wd], s.min)
 
-            local hr = tonumber(date("%H", s.t)) or 0
-            local tod = math.floor(hr / 6) + 1 -- 1=Night, 2=Morn, 3=Aftn, 4=Prime
-            if not byTod[tod] then
-                byTod[tod] = {}
+            -- Skip compacted daily rollups in TOD buckets so they don't bias Prime-time averages
+            if not s.daily then
+                local hr = tonumber(date("%H", s.t)) or 0
+                local tod = math.floor(hr / 6) + 1 -- 1=Night, 2=Morn, 3=Aftn, 4=Prime
+                if not byTod[tod] then
+                    byTod[tod] = {}
+                end
+                table.insert(byTod[tod], s.min)
             end
-            table.insert(byTod[tod], s.min)
 
             table.insert(allPrices, s.min)
         end
@@ -674,13 +677,17 @@ function Stats.AnalyzeLedger(txs, horizonDays, charFilter, lostDeposits)
     local filtered = {}
     local byDay = {}
 
+    local getDayKey = (AM.Core and AM.Core.GetLocalDayBucket)
+        or function(ts) return math.floor((tonumber(ts) or 0) / 86400) * 86400 end
+    local trueSaleNetFn = (AM.Ledger and AM.Ledger.ComputeTrueSaleNet)
+
     if type(txs) == "table" then
         for i = 1, #txs do
             local tx = txs[i]
             if tx and (tx.t or 0) >= cutoff then
                 if (not charFilter) or charFilter == "ALL" or tx.char == charFilter then
                     table.insert(filtered, tx)
-                    local dayKey = math.floor((tx.t or 0) / 86400) * 86400
+                    local dayKey = getDayKey(tx.t or 0)
                     local b = byDay[dayKey]
                     if not b then
                         b = { t = dayKey, inflow = 0, outflow = 0, net = 0 }
@@ -689,7 +696,9 @@ function Stats.AnalyzeLedger(txs, horizonDays, charFilter, lostDeposits)
                     if tx.kind == "SALE" then
                         grossSales = grossSales + (tx.gross or 0)
                         totalCut = totalCut + (tx.cut or 0)
-                        local n = tx.net or ((tx.gross or 0) - (tx.cut or 0))
+                        -- Strip refunded listing deposit so netProfit & daily inflow reflect true auction proceeds!
+                        local n = trueSaleNetFn and trueSaleNetFn(tx.gross, tx.net, tx.cut, tx.deposit)
+                            or (tx.net or ((tx.gross or 0) - (tx.cut or 0)))
                         netProfit = netProfit + n
                         b.inflow = b.inflow + n
                         b.net = b.net + n
@@ -722,7 +731,7 @@ function Stats.AnalyzeLedger(txs, horizonDays, charFilter, lostDeposits)
                     if dep > 0 then
                         totalDepositsLost = totalDepositsLost + dep
                         netProfit = netProfit - dep
-                        local dayKey = math.floor((ev.t or 0) / 86400) * 86400
+                        local dayKey = getDayKey(ev.t or 0)
                         local b = byDay[dayKey]
                         if not b then
                             b = { t = dayKey, inflow = 0, outflow = 0, net = 0 }
@@ -809,10 +818,14 @@ function Stats.BuildAnalytics(realmLatest, lens, subFilter, sortBy, minListings,
 
     local subMap = {}
     local rows = {}
+    local lastScan = (AM.region and AM.region.lastFullScan) or 0
 
     for itemID, rec in pairs(realmLatest) do
-        out.totalScanned = out.totalScanned + 1
-        if type(rec) == "table" and rec.min and rec.min > 0 then
+        local isFresh = (lastScan <= 0) or (type(rec) == "table" and ((lastScan - (rec.t or 0)) <= 14400))
+        if isFresh then
+            out.totalScanned = out.totalScanned + 1
+        end
+        if isFresh and type(rec) == "table" and rec.min and rec.min > 0 then
             local listings = rec.listings or 1
             if listings >= minListings then
                 local _, itemType, itemSubType, equipLoc, icon, classID = getItemInstant(itemID)
@@ -1105,9 +1118,11 @@ function Stats.GetFlipperOpportunities(opts)
 
     local rl = AM.region.realmLatest
     local rs = AM.region.realmStats
+    local lastScan = AM.region.lastFullScan or 0
 
     for itemID, rec in pairs(rl) do
-        if type(itemID) == "number" and type(rec) == "table" then
+        local isFresh = (lastScan <= 0) or (type(rec) == "table" and ((lastScan - (rec.t or 0)) <= 14400))
+        if isFresh and type(itemID) == "number" and type(rec) == "table" then
             local cur = rec.min or 0
             local qty = rec.qty or 0
             local listings = rec.listings or 0
@@ -1287,9 +1302,11 @@ function Stats.GetCommodityAirGaps(opts)
     local minWallProfit = opts.minWallProfit or 100
     local rl = AM.region.realmLatest
     local now = time()
+    local lastScan = AM.region.lastFullScan or 0
 
     for itemID, rec in pairs(rl) do
-        local gap = (type(itemID) == "number" and type(rec) == "table") and rec.gap or nil
+        local isFresh = (lastScan <= 0) or (type(rec) == "table" and ((lastScan - (rec.t or 0)) <= 14400))
+        local gap = (isFresh and type(itemID) == "number" and type(rec) == "table") and rec.gap or nil
         if type(gap) == "table" and (gap.sq or 0) > 0 and (gap.sc or 0) > 0 and (gap.wp or 0) >= minWallProfit then
             local classID, subClassID = getItemClassSub(itemID)
             if classID == 7 and ((not gatherOnly) or GATHER_SUBCLASSES[subClassID] == true) then
@@ -1905,7 +1922,7 @@ function Stats.BuildTidesHeatmap(samples, isIndex)
     local allPrices = {}
     for i = 1, #samples do
         local s = samples[i]
-        if s and type(s.t) == "number" and type(s.min) == "number" and s.min > 0 then
+        if s and (not s.daily) and type(s.t) == "number" and s.t > 0 and type(s.min) == "number" and s.min > 0 then
             local wd = (tonumber(date("%w", s.t)) or 0) + 1
             local hr = tonumber(date("%H", s.t)) or 0
             local tod = math.floor(hr / 6) + 1

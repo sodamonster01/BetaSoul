@@ -124,17 +124,29 @@ end
 -- Lookup helper forward-declared so RecordMailIndex can resolve itemIDs by name if attachment is missing
 local resolveItemMetaByName
 
-local function makeMailKey(charKey, kind, itemName, count, amount, daysLeft, party, ordinal)
-    -- Constant 5-minute expiry bucket (time() + daysLeft*86400 never drifts across mailbox re-opens)
-    local expBucket = math.floor((time() + ((daysLeft or 0) * 86400)) / 300 + 0.5)
-    local pStr = (type(party) == "string" and party ~= "") and party or ""
-    local base = string.format("%s|%s|%s|%d|%d|%d|%s",
+local function makeMailKey(charKey, kind, itemName, count, amount, daysLeft, ordinal, bucketOffset)
+    -- Constant 5-minute expiry bucket (excludes party so unread "Auction House" -> read "BuyerName" never double-counts!)
+    local expBucket = math.floor((time() + ((daysLeft or 0) * 86400)) / 300 + 0.5) + (bucketOffset or 0)
+    local base = string.format("%s|%s|%s|%d|%d|%d",
         charKey, kind, tostring(itemName or ""), tonumber(count) or 1,
-        tonumber(amount) or 0, expBucket, pStr)
+        tonumber(amount) or 0, expBucket)
     if ordinal and ordinal > 1 then
         return base .. "#" .. tostring(ordinal)
     end
     return base
+end
+
+local function isMailKeySeen(seen, charKey, kind, itemName, count, amount, daysLeft, ord)
+    local key = makeMailKey(charKey, kind, itemName, count, amount, daysLeft, ord, 0)
+    if seen[key] then return true, key end
+    -- Guard against 1-second float jitter across a 5-minute bucket midpoint on single occurrences
+    if (ord or 1) == 1 then
+        if seen[makeMailKey(charKey, kind, itemName, count, amount, daysLeft, 1, -1)]
+            or seen[makeMailKey(charKey, kind, itemName, count, amount, daysLeft, 1, 1)] then
+            return true, key
+        end
+    end
+    return false, key
 end
 
 function Ledger.RecordMailIndex(i, passCounts)
@@ -177,14 +189,14 @@ function Ledger.RecordMailIndex(i, passCounts)
                 end
             end
             local qty = math.max(tonumber(bQty) or 0, attachedQty, 1)
-            local baseKey = makeMailKey(charKey, boomKind, bName, qty, 0, daysLeft, "", 1)
+            local baseKey = makeMailKey(charKey, boomKind, bName, qty, 0, daysLeft, 1, 0)
             local ord = 1
             if type(passCounts) == "table" then
                 ord = (passCounts[baseKey] or 0) + 1
                 passCounts[baseKey] = ord
             end
-            local bKey = (ord > 1) and (baseKey .. "#" .. tostring(ord)) or baseKey
-            if not seen[bKey] then
+            local alreadySeen, bKey = isMailKeySeen(seen, charKey, boomKind, bName, qty, 0, daysLeft, ord)
+            if not alreadySeen then
                 local now = time()
                 seen[bKey] = now
                 local norm = tostring(bName or ""):lower()
@@ -195,7 +207,10 @@ function Ledger.RecordMailIndex(i, passCounts)
                     cur.lastT = now
                     ledger.expired[norm] = cur
                 end
-                local exactDep, postID = (norm ~= "") and consumePostedDeposit(norm, charKey, qty) or nil, nil
+                local exactDep, postID = nil, nil
+                if norm ~= "" then
+                    exactDep, postID = consumePostedDeposit(norm, charKey, qty)
+                end
                 local resolvedID = attachedItemID or postID
                 if not resolvedID and resolveItemMetaByName then
                     resolvedID = select(1, resolveItemMetaByName(bName))
@@ -315,22 +330,34 @@ function Ledger.RecordMailIndex(i, passCounts)
         itemName, qty = parseSubjectItem(raw)
     end
 
-    local baseKey = makeMailKey(charKey, kind, itemName, qty, (kind == "SALE") and net or gross, daysLeft, party, 1)
+    local keyAmt = (kind == "SALE") and net or gross
+    local baseKey = makeMailKey(charKey, kind, itemName, qty, keyAmt, daysLeft, 1, 0)
     local ord = 1
     if type(passCounts) == "table" then
         ord = (passCounts[baseKey] or 0) + 1
         passCounts[baseKey] = ord
     end
-    local key = (ord > 1) and (baseKey .. "#" .. tostring(ord)) or baseKey
-    if seen[key] then return false end
+    local alreadySeen, key = isMailKeySeen(seen, charKey, kind, itemName, qty, keyAmt, daysLeft, ord)
+    if alreadySeen then return false end
 
     local now = time()
     seen[key] = now
     local costBasis, realizedProfit, realizedPct, flipQty = nil, nil, nil, nil
+    local txItemID = buyItemID
     if kind == "SALE" and itemName then
-        ledger.expired[tostring(itemName):lower()] = nil
-        costBasis, realizedProfit, realizedPct, flipQty = Ledger.ConsumePurchaseBasis(nil, itemName, qty, net)
-        Ledger.RecordSaleStats(nil, itemName, qty, gross, net, cut, dep, now, costBasis, realizedProfit, flipQty)
+        local norm = tostring(itemName):lower()
+        ledger.expired[norm] = nil
+        -- Pop refunded listing from postedDeps FIFO so sold auctions never skew later expired deposit lookups
+        local _, postID = nil, nil
+        if norm ~= "" then
+            _, postID = consumePostedDeposit(norm, charKey, qty)
+        end
+        local saleItemID = postID or (resolveItemMetaByName and select(1, resolveItemMetaByName(itemName))) or nil
+        txItemID = saleItemID
+        -- Strip refunded listing deposit before computing flip profit & sale stats!
+        local trueSaleNet = Ledger.ComputeTrueSaleNet and Ledger.ComputeTrueSaleNet(gross, net, cut, dep) or net
+        costBasis, realizedProfit, realizedPct, flipQty = Ledger.ConsumePurchaseBasis(saleItemID, itemName, qty, trueSaleNet)
+        Ledger.RecordSaleStats(saleItemID, itemName, qty, gross, net, cut, dep, now, costBasis, realizedProfit, flipQty)
     elseif kind == "BUY" and gross > 0 then
         Ledger.RecordPurchaseBasis(buyItemID, itemName, qty, gross, now)
     end
@@ -339,7 +366,7 @@ function Ledger.RecordMailIndex(i, passCounts)
         char = charKey,
         kind = kind,
         item = itemName or "Unknown Item",
-        itemID = buyItemID,
+        itemID = txItemID,
         qty = qty,
         gross = gross,
         cut = cut,
@@ -473,6 +500,7 @@ local function computeTrueSaleNet(gross, net, cut, deposit)
     end
     return gross
 end
+Ledger.ComputeTrueSaleNet = computeTrueSaleNet
 
 -- Record compact running personal SALE summary (~100 bytes per unique sold item)
 -- costBasis/realizedProfit/flipQty come from the moving-average open-lot match, so flip
@@ -689,7 +717,8 @@ function Ledger.GetLostDepositsReport(horizonDays, charFilter, sortBy)
     local byKey = {}
     local byDay = {}
     local function ensureDay(ts)
-        local dayKey = math.floor((tonumber(ts) or 0) / 86400) * 86400
+        local dayKey = (AM.Core and AM.Core.GetLocalDayBucket) and AM.Core.GetLocalDayBucket(ts)
+            or (math.floor((tonumber(ts) or 0) / 86400) * 86400)
         local bk = byDay[dayKey]
         if not bk then
             bk = {
@@ -1135,7 +1164,17 @@ if hooksecurefunc then
     if TakeInboxMoney then hooksecurefunc("TakeInboxMoney", onLootMail) end
     if TakeInboxItem then hooksecurefunc("TakeInboxItem", onLootMail) end
     if AutoLootMailItem then hooksecurefunc("AutoLootMailItem", onLootMail) end
-    -- Track in-transit items sent between your own alts so they never vanish from Net Worth / Owned counts
+    -- Track in-transit items sent between your own alts (staged until MAIL_SEND_SUCCESS so failed sends never leave phantoms!)
+    local pendingSentMail = nil
+    Ledger._commitPendingSentMail = function()
+        if pendingSentMail and pendingSentMail.recipient and pendingSentMail.items then
+            Ledger.RecordSentMailInTransit(pendingSentMail.recipient, pendingSentMail.items)
+        end
+        pendingSentMail = nil
+    end
+    Ledger._clearPendingSentMail = function()
+        pendingSentMail = nil
+    end
     if SendMail then
         hooksecurefunc("SendMail", function(recipient)
             if type(recipient) ~= "string" or recipient == "" or not GetSendMailItem then return end
@@ -1153,7 +1192,7 @@ if hooksecurefunc then
                 end
             end
             if #sent > 0 then
-                Ledger.RecordSentMailInTransit(recipient, sent)
+                pendingSentMail = { recipient = recipient, items = sent }
             end
         end)
     end
@@ -2065,7 +2104,8 @@ function Ledger.GetNetWorthBreakdown(precomputedAssetsTotal)
     if AM.region then
         if type(AM.region.wealthHistory) ~= "table" then AM.region.wealthHistory = {} end
         local hist = AM.region.wealthHistory
-        local dayKey = math.floor(time() / 86400) * 86400
+        local dayKey = (AM.Core and AM.Core.GetLocalDayBucket) and AM.Core.GetLocalDayBucket(time())
+            or (math.floor(time() / 86400) * 86400)
         local last = hist[#hist]
         if last and last.t == dayKey then
             last.total = total
@@ -2128,10 +2168,44 @@ function Ledger.CancelOrder(auctionID)
     return ok
 end
 
--- Event hooks
+-- Event hooks (debounced bursts prevent O(N^2) stutter on Open All mail!)
+local mailScanPending = false
+local bagSnapPending = false
+local bankSnapPending = false
+
+local function scheduleMailScan(delay)
+    if mailScanPending then return end
+    mailScanPending = true
+    C_Timer.After(delay or 0.15, function()
+        mailScanPending = false
+        Ledger.ScanMailbox()
+    end)
+end
+
+local function scheduleBagSnap(delay)
+    if bagSnapPending then return end
+    bagSnapPending = true
+    C_Timer.After(delay or 0.45, function()
+        bagSnapPending = false
+        Ledger.SnapshotBags()
+    end)
+end
+
+local function scheduleBankSnap(delay)
+    if bankSnapPending then return end
+    bankSnapPending = true
+    C_Timer.After(delay or 0.25, function()
+        bankSnapPending = false
+        if bankOpen then Ledger.SnapshotBank() end
+    end)
+end
+
 local evFrame = CreateFrame("Frame")
 evFrame:RegisterEvent("MAIL_SHOW")
 evFrame:RegisterEvent("MAIL_INBOX_UPDATE")
+pcall(evFrame.RegisterEvent, evFrame, "MAIL_SEND_SUCCESS")
+pcall(evFrame.RegisterEvent, evFrame, "MAIL_FAILED")
+pcall(evFrame.RegisterEvent, evFrame, "MAIL_CLOSED")
 evFrame:RegisterEvent("BAG_UPDATE_DELAYED")
 evFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 evFrame:RegisterEvent("BANKFRAME_OPENED")
@@ -2143,26 +2217,35 @@ evFrame:RegisterEvent("AUCTION_HOUSE_SHOW")
 pcall(evFrame.RegisterEvent, evFrame, "AUCTION_HOUSE_AUCTION_CREATED")
 evFrame:RegisterEvent("PLAYER_MONEY")
 evFrame:RegisterEvent("COMMODITY_PURCHASE_SUCCEEDED")
+pcall(evFrame.RegisterEvent, evFrame, "COMMODITY_PURCHASE_FAILED")
 
 evFrame:SetScript("OnEvent", function(_, event)
-    if event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
+    if event == "MAIL_SHOW" then
         Ledger.ScanMailbox()
+    elseif event == "MAIL_INBOX_UPDATE" then
+        scheduleMailScan(0.15)
+    elseif event == "MAIL_SEND_SUCCESS" then
+        if Ledger._commitPendingSentMail then Ledger._commitPendingSentMail() end
+    elseif event == "MAIL_FAILED" or event == "MAIL_CLOSED" then
+        if Ledger._clearPendingSentMail then Ledger._clearPendingSentMail() end
+    elseif event == "COMMODITY_PURCHASE_FAILED" then
+        pendingBuy = nil
     elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
         Ledger.SnapshotWallet()
-        C_Timer.After(0.5, Ledger.SnapshotBags)
+        scheduleBagSnap(0.45)
         if bankOpen then
-            C_Timer.After(0.25, Ledger.SnapshotBank)
+            scheduleBankSnap(0.25)
         end
         if event == "BAG_UPDATE_DELAYED" and AM.Scanner and AM.Scanner.GetStatus().ahOpen then
             requestOwnedOrdersRefresh()
         end
     elseif event == "PLAYER_BANKSLOTS_CHANGED" or event == "BANK_TABS_CHANGED" then
         if bankOpen then
-            C_Timer.After(0.2, Ledger.SnapshotBank)
+            scheduleBankSnap(0.2)
         end
     elseif event == "BANKFRAME_OPENED" then
         bankOpen = true
-        C_Timer.After(0.3, Ledger.SnapshotBank)
+        scheduleBankSnap(0.3)
     elseif event == "BANKFRAME_CLOSED" then
         Ledger.SnapshotBank()
         bankOpen = false
@@ -2429,14 +2512,16 @@ AM.Subscribe(function(event)
             end
         end
 
-        if needReplay then
+        if needReplay or not AM.region.flipBasisV311 then
             AM.region.flipBasisV141 = true
+            AM.region.flipBasisV311 = true
             AM.region.purchaseBasis = {}
             for _, tx in ipairs(txs) do
                 if tx and tx.kind == "BUY" and (tx.gross or 0) > 0 then
                     Ledger.RecordPurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.gross, tx.t, false)
                 elseif tx and tx.kind == "SALE" and tx.item then
-                    local cb, rp, rpct, fq = Ledger.ConsumePurchaseBasis(tx.itemID, tx.item, tx.qty or 1, tx.net or tx.gross or 0)
+                    local trueSaleNet = computeTrueSaleNet(tx.gross, tx.net, tx.cut, tx.deposit)
+                    local cb, rp, rpct, fq = Ledger.ConsumePurchaseBasis(tx.itemID, tx.item, tx.qty or 1, trueSaleNet)
                     tx.costBasis = cb
                     tx.realizedProfit = rp
                     tx.realizedPct = rpct
@@ -2446,8 +2531,9 @@ AM.Subscribe(function(event)
         end
 
         -- Build/backfill compact personal SALE averages including lot-matched flip P&L (O(1) tooltip lookup)
-        if type(AM.region.saleStats) ~= "table" or next(AM.region.saleStats) == nil or needReplay or not AM.region.saleStatsV220 then
+        if type(AM.region.saleStats) ~= "table" or next(AM.region.saleStats) == nil or needReplay or not AM.region.saleStatsV311 then
             AM.region.saleStatsV220 = true
+            AM.region.saleStatsV311 = true
             AM.region.saleStats = {}
             for _, tx in ipairs(txs) do
                 if tx and tx.kind == "SALE" and tx.item then
@@ -2472,6 +2558,6 @@ AM.Subscribe(function(event)
         end
 
         Ledger.CompactOldTransactions(90)
-        Ledger.SnapshotWallet()
+        -- Defer SnapshotWallet to PLAYER_ENTERING_WORLD so GetMoney()==0 on early ADDON_LOADED never clobbers saved gold!
     end
 end)

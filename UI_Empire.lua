@@ -1118,6 +1118,7 @@ local function buildAssetsTab(parent)
         local txt = self:GetText() or ""
         sph:SetShown(txt == "")
         assetsSearch = txt:lower():match("^%s*(.-)%s*$") or ""
+        if p._scroll and p._scroll.SetVerticalScroll then p._scroll:SetVerticalScroll(0) end
         UI.RequestRefresh()
     end)
     searchBox:SetScript("OnEscapePressed", function(self)

@@ -18,18 +18,31 @@ local state = {
 }
 local displayModeHooked = false
 
-local function isUserBuyingInAH()
-    if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return false end
-    if AuctionHouseFrame.CommoditiesBuyFrame and AuctionHouseFrame.CommoditiesBuyFrame:IsShown() then
-        return true
+local function getUserAHBusyReason()
+    if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return nil end
+    if (AuctionHouseFrame.ItemSellFrame and AuctionHouseFrame.ItemSellFrame:IsShown())
+        or (AuctionHouseFrame.CommoditiesSellFrame and AuctionHouseFrame.CommoditiesSellFrame:IsShown())
+        or (AuctionHouseFrame.WoWTokenSellFrame and AuctionHouseFrame.WoWTokenSellFrame:IsShown()) then
+        return "SELLING"
     end
-    if AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.ItemBuyFrame:IsShown() then
-        return true
+    if (AuctionHouseFrame.CommoditiesBuyFrame and AuctionHouseFrame.CommoditiesBuyFrame:IsShown())
+        or (AuctionHouseFrame.ItemBuyFrame and AuctionHouseFrame.ItemBuyFrame:IsShown()) then
+        return "BUYING"
     end
     local dm = AuctionHouseFrameDisplayMode
-    if not dm then return false end
+    if not dm then return nil end
     local mode = AuctionHouseFrame.GetDisplayMode and AuctionHouseFrame:GetDisplayMode()
-    return (mode == dm.CommoditiesBuy) or (mode == dm.ItemBuy)
+    if mode == dm.ItemSell or mode == dm.CommoditiesSell or mode == dm.WoWTokenSell then
+        return "SELLING"
+    end
+    if mode == dm.CommoditiesBuy or mode == dm.ItemBuy then
+        return "BUYING"
+    end
+    return nil
+end
+
+local function isUserBuyingInAH()
+    return getUserAHBusyReason() ~= nil
 end
 
 local PACE_SECONDS = 0.35
@@ -45,7 +58,17 @@ end
 
 function Scanner.GetFullScanCooldownRemaining()
     if not AM.region or not AM.region.lastFullScan then return 0 end
-    local rem = (AM.region.lastFullScan + FULL_SCAN_COOLDOWN) - time()
+    local now = time()
+    -- Protect against backward clock jumps (new-PC timezone/NTP sync or DST fall-back)
+    if AM.region.lastFullScan > now then
+        AM.region.lastFullScan = 0
+        return 0
+    end
+    local rem = (AM.region.lastFullScan + FULL_SCAN_COOLDOWN) - now
+    if rem > FULL_SCAN_COOLDOWN then
+        AM.region.lastFullScan = 0
+        return 0
+    end
     return rem > 0 and rem or 0
 end
 
@@ -90,9 +113,13 @@ local function pauseScanForBuy()
     state.pausedForBuy = true
     state.currentID = nil
     state.awaitingBrowseFor = nil
-    setStatus("PAUSED (BUYING)")
+    local nextStatus = "PAUSED (" .. (getUserAHBusyReason() or "BUSY") .. ")"
+    if state.statusText ~= nextStatus then
+        setStatus(nextStatus)
+    end
     -- Lightweight safety poll in case SetDisplayMode wasn't hookable on this client
     state.timer = C_Timer.NewTimer(1.0, function()
+        state.timer = nil
         if not state.ahOpen or not state.scanning then return end
         if isUserBuyingInAH() then
             pauseScanForBuy()
@@ -189,10 +216,12 @@ local function isTradeGoodCommodity(itemID)
 end
 
 -- Build a compact ascending price ladder (top N distinct price tiers) for Order Book Depth & Wall Buyout views
-function Scanner.BuildCompactLadder(rawBook, maxTiers)
+function Scanner.BuildCompactLadder(rawBook, maxTiers, alreadySorted)
     if type(rawBook) ~= "table" or #rawBook == 0 then return nil end
     maxTiers = maxTiers or 10
-    table.sort(rawBook, function(a, b) return (a.p or 0) < (b.p or 0) end)
+    if not alreadySorted then
+        table.sort(rawBook, function(a, b) return (a.p or 0) < (b.p or 0) end)
+    end
     local tiers = {}
     local tCount = 0
     for i = 1, #rawBook do
@@ -216,11 +245,13 @@ end
 -- Finds a cheap undercut pocket (<= 35% of live supply) with a >= 10% price gap to the next wall
 -- where bulk supply (50% book median) sits at/above that wall and scooping + relisting 1c under the wall
 -- clears >= 1s net profit and >= 6% ROI after the 5% AH cut.
-function Scanner.ComputeCommodityAirGap(rawBook, totalQty, listings, nowTs)
+function Scanner.ComputeCommodityAirGap(rawBook, totalQty, listings, nowTs, alreadySorted)
     if type(rawBook) ~= "table" or #rawBook < 2 then return nil end
     if (totalQty or 0) < 15 or (listings or 0) < 3 then return nil end
 
-    table.sort(rawBook, function(a, b) return a.p < b.p end)
+    if not alreadySorted then
+        table.sort(rawBook, function(a, b) return a.p < b.p end)
+    end
     local tiers = {}
     local tCount = 0
     for i = 1, #rawBook do
@@ -513,7 +544,7 @@ local function processBrowseFallback(targetItemID)
     return true
 end
 
-function Scanner._sendNext()
+function Scanner._sendNext(isRetry)
     cancelTimer()
     if not state.ahOpen or not state.scanning then
         finishScan()
@@ -531,23 +562,33 @@ function Scanner._sendNext()
     end
 
     if C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
-        state.timer = C_Timer.NewTimer(0.5, function() Scanner._sendNext() end)
+        state.timer = C_Timer.NewTimer(0.5, function()
+            state.timer = nil
+            Scanner._sendNext(isRetry)
+        end)
         return
     end
 
     local itemID = state.queue[state.index]
     state.currentID = itemID
     state.awaitingBrowseFor = nil
-    state.retried = false
+    if not isRetry then
+        state.retried = false
+    end
     setStatus(string.format("SCANNING %d/%d", state.index, #state.queue))
 
     local itemKey = C_AuctionHouse.MakeItemKey(itemID)
     local sorts = {
         { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false },
     }
-    C_AuctionHouse.SendSearchQuery(itemKey, sorts, false)
+    local ok = pcall(C_AuctionHouse.SendSearchQuery, itemKey, sorts, false)
+    if not ok then
+        advanceQueue()
+        return
+    end
 
     state.timer = C_Timer.NewTimer(TIMEOUT_SECONDS, function()
+        state.timer = nil
         if state.scanning and state.currentID == itemID then
             advanceQueue()
         end
@@ -664,38 +705,49 @@ local function beginReplicateProcessing()
 
             if itemId and itemId > 0 then
                 local hasBuyout = (buyoutPrice and buyoutPrice > 0)
-                local price = hasBuyout and buyoutPrice or minBid
                 local qty = (count and count > 0) and count or 1
-                if price and price > 0 then
-                    local unit = math.floor(price / qty + 0.5)
-                    local rec = byItem[itemId]
-                    if not rec then
-                        local tg = isTG[itemId]
-                        if tg == nil then
-                            tg = isTradeGoodCommodity(itemId)
-                            isTG[itemId] = tg
-                        end
-                        rec = { min = unit, secondMin = nil, qty = qty, listings = 1, isTG = tg, name = (repName and repName ~= "") and repName or nil }
-                        if (watchlist and watchlist[itemId]) or tg then
-                            rec.book = {}
-                            if hasBuyout or (watchlist and watchlist[itemId]) then
-                                rec.book[1] = { p = unit, q = qty }
+                -- Only use buyout auctions for market floor/order-book pricing (prevents 1c bid-only auctions from poisoning deals & Air-Gap!)
+                if hasBuyout then
+                    local unit = math.floor(buyoutPrice / qty + 0.5)
+                    if unit > 0 then
+                        local rec = byItem[itemId]
+                        if not rec then
+                            local tg = isTG[itemId]
+                            if tg == nil then
+                                tg = isTradeGoodCommodity(itemId)
+                                isTG[itemId] = tg
                             end
-                        end
-                        byItem[itemId] = rec
-                        ctx.distinct = ctx.distinct + 1
-                    else
-                        if unit < rec.min then
-                            rec.secondMin = rec.min
-                            rec.min = unit
-                        elseif unit > rec.min and (not rec.secondMin or unit < rec.secondMin) then
-                            rec.secondMin = unit
-                        end
-                        rec.qty = rec.qty + qty
-                        rec.listings = rec.listings + 1
-                        if (not rec.name) and repName and repName ~= "" then rec.name = repName end
-                        if rec.book and (hasBuyout or (watchlist and watchlist[itemId])) then
-                            table.insert(rec.book, { p = unit, q = qty })
+                            rec = {
+                                min = unit,
+                                secondMin = (qty >= 2) and unit or nil,
+                                topPriceQty = qty,
+                                qty = qty,
+                                listings = 1,
+                                isTG = tg,
+                                name = (repName and repName ~= "") and repName or nil,
+                            }
+                            if (watchlist and watchlist[itemId]) or tg then
+                                rec.book = { { p = unit, q = qty } }
+                            end
+                            byItem[itemId] = rec
+                            ctx.distinct = ctx.distinct + 1
+                        else
+                            if unit < rec.min then
+                                rec.secondMin = (qty >= 2) and unit or rec.min
+                                rec.min = unit
+                                rec.topPriceQty = qty
+                            elseif unit == rec.min then
+                                rec.secondMin = rec.min
+                                rec.topPriceQty = (rec.topPriceQty or 0) + qty
+                            elseif (not rec.secondMin) or unit < rec.secondMin then
+                                rec.secondMin = unit
+                            end
+                            rec.qty = rec.qty + qty
+                            rec.listings = rec.listings + 1
+                            if (not rec.name) and repName and repName ~= "" then rec.name = repName end
+                            if rec.book then
+                                table.insert(rec.book, { p = unit, q = qty })
+                            end
                         end
                     end
                 end
@@ -755,7 +807,7 @@ local function beginReplicateProcessing()
                 st.prevQty = prev.qty
                 st.prevT = prev.t
             end
-            if (now - (st.lastSampleT or 0)) >= 600 then
+            if (now >= (st.lastSampleT or 0)) and (now - (st.lastSampleT or 0)) >= 600 then
                 table.insert(st.p, rec.min)
                 table.insert(st.ts, now)
                 table.insert(st.q, rec.qty or 1)
@@ -779,14 +831,18 @@ local function beginReplicateProcessing()
             local gap = nil
             local ladder = nil
             if rec.book and #rec.book > 0 then
+                -- Sort ONCE per item (instead of 3x across AirGap, Ladder, and Watchlist quartiles!)
+                table.sort(rec.book, function(a, b) return (a.p or 0) < (b.p or 0) end)
+                rec._sorted = true
                 if rec.isTG then
-                    gap = Scanner.ComputeCommodityAirGap(rec.book, rec.qty, rec.listings, now)
+                    gap = Scanner.ComputeCommodityAirGap(rec.book, rec.qty, rec.listings, now, true)
                 end
-                ladder = Scanner.BuildCompactLadder(rec.book, 10)
+                ladder = Scanner.BuildCompactLadder(rec.book, 10, true)
             end
             latest[itemID] = {
                 min = rec.min,
                 secondMin = rec.secondMin,
+                topPriceQty = rec.topPriceQty,
                 qty = rec.qty,
                 listings = rec.listings,
                 t = now,
@@ -803,7 +859,9 @@ local function beginReplicateProcessing()
                 local p25, med, p75, top5Qty = rec.min, rec.min, rec.min, rec.qty
                 local hasDepth = false
                 if rec.book and #rec.book > 0 then
-                    table.sort(rec.book, function(a, b) return a.p < b.p end)
+                    if not rec._sorted then
+                        table.sort(rec.book, function(a, b) return (a.p or 0) < (b.p or 0) end)
+                    end
                     local totalQty = rec.qty or 0
                     local q25Target = totalQty * 0.25
                     local q50Target = totalQty * 0.50
@@ -882,11 +940,15 @@ function Scanner.StartFullScan()
     end
 
     state.fullScanning = true
+    setStatus("FULL AH: WAITING ON SERVER...")
+    local ok = pcall(C_AuctionHouse.ReplicateItems)
+    if not ok then
+        abortFullScan("FULL AH FAILED")
+        return
+    end
     if AM.region then
         AM.region.lastFullScan = time()
     end
-    setStatus("FULL AH: WAITING ON SERVER...")
-    C_AuctionHouse.ReplicateItems()
     cancelFullReqTimer()
     fullReqTimer = C_Timer.NewTimer(45.0, function()
         if state.fullScanning and not fullCtx then
@@ -1175,7 +1237,10 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         if state.scanning and (not state.pausedForBuy) and state.currentID and not state.retried then
             state.retried = true
             cancelTimer()
-            state.timer = C_Timer.NewTimer(1.0, function() Scanner._sendNext() end)
+            state.timer = C_Timer.NewTimer(1.0, function()
+                state.timer = nil
+                Scanner._sendNext(true)
+            end)
         end
 
     elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then

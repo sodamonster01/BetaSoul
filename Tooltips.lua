@@ -532,25 +532,31 @@ local function appendMobLines(tooltip, unit, data)
     end
 end
 
+-- Local weak-keyed state (never mutate Blizzard's global GameTooltip table -> zero 1.60.1 taint risk!)
+local nodeShownTooltips = setmetatable({}, { __mode = "k" })
+local lastShiftRefreshT = 0
+
 local function appendNodeLines(tooltip)
     if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
     if InCombatLockdown and InCombatLockdown() then return end
     if not AM.settings or not AM.settings.showTooltips then return end
     if AM.settings.shiftOnlyTooltips == true and not (IsShiftKeyDown and IsShiftKeyDown()) then return end
     if not AM.MobLoot or not AM.MobLoot.EvaluateNodeByName then return end
-    if tooltip._amNodeShown then return end
+    if nodeShownTooltips[tooltip] then return end
 
-    -- Only run on world objects (skip item & unit tooltips)
+    -- Only run on world objects (skip item & unit tooltips; secret-safe!)
     if tooltip.GetItem then
         local okI, itemName = pcall(tooltip.GetItem, tooltip)
-        if okI and itemName then return end
+        if okI and (isSecret(itemName) or itemName) then return end
     end
     if tooltip.GetUnit then
         local okU, unitName = pcall(tooltip.GetUnit, tooltip)
-        if okU and unitName then return end
+        if okU and (isSecret(unitName) or unitName) then return end
     end
 
-    local left1 = GameTooltipTextLeft1
+    local tName = tooltip.GetName and tooltip:GetName()
+    local left1 = (type(tName) == "string" and _G[tName .. "TextLeft1"])
+        or ((tooltip == GameTooltip) and GameTooltipTextLeft1 or nil)
     if not left1 or not left1.GetText then return end
     local okT, title = pcall(left1.GetText, left1)
     if not okT or isSecret(title) or type(title) ~= "string" or title == "" then return end
@@ -558,7 +564,7 @@ local function appendNodeLines(tooltip)
     local ev = AM.MobLoot.EvaluateNodeByName(title)
     if not ev then return end
 
-    tooltip._amNodeShown = true
+    nodeShownTooltips[tooltip] = true
     tooltip:AddLine(" ")
     tooltip:AddDoubleLine(
         "Azeroth Meteorology",
@@ -635,10 +641,10 @@ function Tooltips.Init()
             appendNodeLines(tooltip)
         end)
         GameTooltip:HookScript("OnHide", function(tooltip)
-            tooltip._amNodeShown = nil
+            nodeShownTooltips[tooltip] = nil
         end)
         GameTooltip:HookScript("OnTooltipCleared", function(tooltip)
-            tooltip._amNodeShown = nil
+            nodeShownTooltips[tooltip] = nil
         end)
     end
 
@@ -653,7 +659,7 @@ function Tooltips.Init()
         if GameTooltip.IsForbidden and GameTooltip:IsForbidden() then return end
 
         local now = GetTime and GetTime() or 0
-        if GameTooltip._amShiftRefreshT == now then return end
+        if lastShiftRefreshT == now then return end
 
         local unit = nil
         if GameTooltip.GetUnit then
@@ -663,7 +669,7 @@ function Tooltips.Init()
         if unit then
             local exists = (not UnitExists) or select(2, pcall(UnitExists, unit))
             if exists then
-                GameTooltip._amShiftRefreshT = now
+                lastShiftRefreshT = now
                 if GameTooltip.SetUnit then
                     pcall(GameTooltip.SetUnit, GameTooltip, unit)
                 elseif GameTooltip.RefreshData then
@@ -676,14 +682,14 @@ function Tooltips.Init()
         -- World object (ore/herb/fishing pool): skip item tooltips since WoW refreshes those natively
         if GameTooltip.GetItem then
             local okI, itemName = pcall(GameTooltip.GetItem, GameTooltip)
-            if okI and itemName then return end
+            if okI and (isSecret(itemName) or itemName) then return end
         end
-        GameTooltip._amShiftRefreshT = now
+        lastShiftRefreshT = now
         if IsShiftKeyDown and IsShiftKeyDown() then
-            GameTooltip._amNodeShown = nil
+            nodeShownTooltips[GameTooltip] = nil
             appendNodeLines(GameTooltip)
-        elseif GameTooltip._amNodeShown then
-            GameTooltip._amNodeShown = nil
+        elseif nodeShownTooltips[GameTooltip] then
+            nodeShownTooltips[GameTooltip] = nil
             if GameTooltip.RefreshData then
                 pcall(GameTooltip.RefreshData, GameTooltip)
             end

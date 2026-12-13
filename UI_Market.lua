@@ -158,6 +158,7 @@ local function toggleDeMatPicker(anchorBtn)
         mf:SetSize(468, 286)
         mf:SetFrameStrata("DIALOG")
         mf:SetToplevel(true)
+        mf:SetClampedToScreen(true)
         mf:EnableMouse(true)
         styleBox(mf, COLORS.bg, { 0.85, 0.27, 0.94, 1 })
 
@@ -241,6 +242,8 @@ local function toggleBagPicker()
         bagPicker:SetSize(300, 340)
         bagPicker:SetPoint("BOTTOMLEFT", UI.GetMainFrame(), "BOTTOMLEFT", 14, 44)
         bagPicker:SetFrameStrata("DIALOG")
+        bagPicker:SetClampedToScreen(true)
+        bagPicker:EnableMouse(true)
         styleBox(bagPicker, COLORS.bg, COLORS.cyan)
 
         local title = bagPicker:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -258,6 +261,12 @@ local function toggleBagPicker()
         local content = CreateFrame("Frame", nil, sf)
         content:SetSize(256, 1)
         sf:SetScrollChild(content)
+        local emptyTxt = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        emptyTxt:SetPoint("TOPLEFT", 6, -6)
+        emptyTxt:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
+        emptyTxt:SetText("No stackable trade goods found in bags.")
+        emptyTxt:Hide()
+        bagPicker._emptyTxt = emptyTxt
         bagPicker._content = content
         bagPicker._rows = {}
     end
@@ -267,23 +276,10 @@ local function toggleBagPicker()
     for _, r in ipairs(bagPicker._rows) do r:Hide() end
 
     if #items == 0 then
-        local r = bagPicker._rows[1]
-        if not r then
-            r = CreateFrame("Button", nil, content, "BackdropTemplate")
-            r:SetSize(252, 26)
-            r._txt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r._txt:SetPoint("LEFT", 6, 0)
-            bagPicker._rows[1] = r
-        end
-        r:ClearAllPoints()
-        r:SetPoint("TOPLEFT", 0, 0)
-        r:SetBackdrop(nil)
-        r._txt:SetTextColor(COLORS.muted[1], COLORS.muted[2], COLORS.muted[3], 1)
-        r._txt:SetText("No stackable trade goods found in bags.")
-        r:SetScript("OnClick", nil)
-        r:Show()
+        if bagPicker._emptyTxt then bagPicker._emptyTxt:Show() end
         content:SetHeight(32)
     else
+        if bagPicker._emptyTxt then bagPicker._emptyTxt:Hide() end
         for i, item in ipairs(items) do
             local r = bagPicker._rows[i]
             if not r then
@@ -331,9 +327,10 @@ local function buildMarketTab(parent)
     local p = CreateFrame("Frame", nil, parent)
     p:SetAllPoints(parent)
     marketPanel = p
-    -- Main-tab switches hide this panel; the DE mat picker is parented to the main frame, so close it too
+    -- Main-tab switches hide this panel; floating pickers are parented to mainFrame, so close them too
     p:HookScript("OnHide", function()
         if deMatPicker then deMatPicker:Hide() end
+        if bagPicker then bagPicker:Hide() end
     end)
 
     -- Top Actionable Weather Strip (Cross-character held spikes + Watchlist buy dips)
@@ -439,7 +436,7 @@ local function buildMarketTab(parent)
         else
             if w.sellAlerts and w.sellAlerts[1] then
                 local top = w.sellAlerts[1]
-                if AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()[top.id] then
+                if (AM.Core and AM.Core.GetWatchlist and AM.Core.GetWatchlist()[top.id]) or not UI.IsTabVisible("ASSETS") then
                     state.selectedKey = top.id
                     state.marketLens = "SELL"
                     UI.Refresh()
@@ -966,6 +963,8 @@ local function buildMarketTab(parent)
     local alertPop = CreateFrame("Frame", nil, main, "BackdropTemplate")
     alertPop:SetSize(268, 86)
     alertPop:SetFrameStrata("DIALOG")
+    alertPop:SetClampedToScreen(true)
+    alertPop:EnableMouse(true)
     styleBox(alertPop, COLORS.bg, COLORS.amber)
     alertPop:Hide()
 
@@ -1589,7 +1588,7 @@ local function refreshMarket(p)
     local isFlipMode = (state.marketSideMode == "FLIPPER")
     local isDeMode = (state.marketSideMode == "DESNIPE")
     local isWlMode = (not isEssMode) and (not isFlipMode) and (not isDeMode)
-    if isWlMode and state.selectedKey ~= AM.INDEX_KEY and not AM.Core.GetWatchlist()[state.selectedKey] then
+    if isWlMode and (not state.selectedKey) then
         state.selectedKey = (#wl > 0) and wl[1].id or AM.INDEX_KEY
     end
     if p._wlModeBtn then p._wlModeBtn:SetActive(isWlMode) end
